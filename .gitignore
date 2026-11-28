@@ -26,6 +26,5 @@ yarn.lock
 # Development plugin output
 /dist/
 
-# Local working notes
-/docs/memory/
-/docs/pitfalls/
+# Local documentation and working notes
+/docs/

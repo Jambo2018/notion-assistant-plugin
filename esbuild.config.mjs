@@ -60,9 +60,8 @@ const context = await esbuild.context({
 		"@codemirror/search",
 		"@codemirror/state",
 		"@codemirror/view",
-		"@lezer/common",
-		"@lezer/highlight",
-		"@lezer/lr",
+		// Bundle the standalone Markdown parser with its matching Lezer runtime.
+		// CodeMirror state/view/commands above remain supplied by Obsidian.
 		...builtins],
 	format: "cjs",
 	target: "es2018",

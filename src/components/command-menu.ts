@@ -1,169 +1,91 @@
-import { setIcon } from "obsidian";
-import {
-	CMD_CONFIG,
-	COMMAD_ITEM_EIGHT,
-	HEADING_MENU,
-	MAX_MENU_HEIGHT,
-	MENU_MARGIN,
-	MENU_WIDTH,
-} from "../constants";
-import { CMD_TYPE } from "./plugin-setting";
-import fuzzy from "fuzzy";
+import { CMD_CONFIG } from '../constants';
+import type { CMD_TYPE } from './plugin-setting';
+import { searchCommands } from '../editor/search';
+import { icon } from '../editor/icons';
+import { t } from '../i18n';
+import type { SlashAction } from '../editor/markdown';
 
-/**
- * show the menu while input a '/' in an empty line or the end of a line that not empty
- */
+interface MenuEntry {
+    id: CMD_TYPE;
+    action: SlashAction;
+    title: string;
+    reason?: string;
+}
+
+export function placePanel(menu: HTMLElement, rect: { top: number; bottom: number; left: number }, viewport: DOMRect, above = false) {
+    menu.style.maxWidth = `${Math.max(100, viewport.width - 16)}px`;
+    menu.style.maxHeight = `${Math.min(400, Math.max(64, viewport.height - 16))}px`;
+    const width = menu.offsetWidth, height = menu.offsetHeight;
+    const left = Math.max(viewport.left + 8, Math.min(rect.left, viewport.right - width - 8));
+    const roomAbove = rect.top - viewport.top, roomBelow = viewport.bottom - rect.bottom;
+    const useAbove = above ? roomAbove >= height + 8 || roomAbove > roomBelow : roomBelow < height + 8 && roomAbove > roomBelow;
+    const top = useAbove ? rect.top - height - 6 : rect.bottom + 6;
+    menu.style.left = `${left}px`;
+    menu.style.top = `${Math.max(viewport.top + 8, Math.min(top, viewport.bottom - height - 8))}px`;
+}
+/** Focus remains in the editor. This class owns presentation only. */
 export class CommandMenu {
-	menu: HTMLDivElement;
-	scrollArea?: HTMLDivElement;
-	mouseMoved: boolean;
-	menuHieght: number;
-	defaultCmds: CMD_TYPE[];
-	allCmds: CMD_TYPE[];
-	callback: (cmd: string) => void;
-	constructor(props: {
-		scrollArea?: Element;
-		onMenu: (content: string) => void;
-		defaultCmds: CMD_TYPE[];
-		allCmds?: CMD_TYPE[];
-	}) {
-		this.menu = createDiv({ cls: "command", attr: { id: "command-menu" } });
-		this.mouseMoved = false;
-		this.defaultCmds = props.defaultCmds;
-		this.allCmds = props.allCmds ?? [...new Set([...props.defaultCmds, ...HEADING_MENU])];
-		this.scrollArea = props.scrollArea as HTMLDivElement;
-		this.menuHieght = Math.min(COMMAD_ITEM_EIGHT * props.defaultCmds.length, MAX_MENU_HEIGHT)
-		this.callback = props.onMenu;
-		this.scrollArea.appendChild(this.menu);
-		this.hide();
-	}
-
-	display = function () {
-		const range = window?.getSelection()?.getRangeAt(0);
-		const rect = range?.getBoundingClientRect();
-		const scroll = this.scrollArea.getBoundingClientRect();
-		if (!rect) return;
-		let { height, top, left } = rect;
-		top += height + this.scrollArea.scrollTop;
-		top -= scroll.top;
-		left -= scroll.left;
-		const rightDis = left + MENU_WIDTH - scroll.width;
-		if (rightDis > 0) {
-			left -= rightDis;
-		}
-
-		const upDis =
-			top +
-			this.menuHieght +
-			MENU_MARGIN -
-			this.scrollArea.scrollTop -
-			this.scrollArea.clientHeight;
-		if (upDis > 0) {
-			this.scrollArea.scrollTo(0, this.scrollArea.scrollTop + upDis);
-		}
-
-		this.menu.style = `top:${top}px;left:${left}px`;
-		if (!this.isVisible()) {
-			this.menu.removeClass("display-none");
-		}
-		this.scrollArea?.addClass("scroll-disable");
-		this.search('')
-	};
-
-	search = function (str: string) {
-		let _cmds: CMD_TYPE[] = []
-		if (!str) {
-			_cmds = this.defaultCmds;
-		} else {
-			_cmds = this.allCmds.filter((cmd: CMD_TYPE) =>
-				fuzzy.test(str, CMD_CONFIG[cmd].title)
-			);
-		}
-		this.generateMenu(_cmds)
-	}
-
-	private generateMenu = function (_cmds: CMD_TYPE[]) {
-		if (_cmds.length === 0) {
-			this.hide()
-		}
-		while (this.menu.firstChild) {
-			this.menu.firstChild.remove();
-		}
-		const _this = this;
-		_cmds.forEach((item, idx) => {
-			const btn = createDiv({
-				parent: this.menu,
-				cls: "command-option",
-				attr: { tabindex: -1, commandType: item },
-			});
-			const IconDiv = createDiv({ parent: btn });
-			setIcon(IconDiv, CMD_CONFIG[item].icon);
-			btn.createSpan({ text: CMD_CONFIG[item].title });
-			btn.onclick = function () {
-				_this.callback(item);
-			};
-			btn.onmouseenter = function () {
-				if (_this.mouseMoved) {
-					btn.focus();
-				}
-				_this.mouseMoved = false;
-			};
-		});
-		setTimeout(() => {
-			this.menu.children?.[0]?.focus?.()
-		});
-
-		this.menu.onmousemove = function () {
-			_this.mouseMoved = true;
-		};
-		this.menu.onkeydown = function (e: any) {
-			const { key } = e;
-			if (
-				key === "ArrowUp" ||
-				key === "ArrowDown" ||
-				key === "ArrowLeft" ||
-				key === "ArrowRight" ||
-				key === "Enter"
-			) {
-				const focusEle = document.activeElement;
-				const cmd = focusEle?.getAttribute("commandType");
-				if (!cmd) return;
-				e?.preventDefault();
-				e?.stopPropagation();
-				if (key === "Enter") {
-					_this.callback(cmd);
-					_this.hide();
-				}
-				let nextFocusEle: HTMLElement = focusEle as HTMLElement;
-				if (key === "ArrowUp" || key === "ArrowLeft") {
-					nextFocusEle =
-						focusEle?.previousElementSibling as HTMLElement;
-					if (!nextFocusEle) {
-						nextFocusEle = (this as HTMLElement)
-							?.lastElementChild as HTMLElement;
-					}
-				} else if (key === "ArrowDown" || key === "ArrowRight") {
-					nextFocusEle = focusEle?.nextElementSibling as HTMLElement;
-					if (!nextFocusEle) {
-						nextFocusEle = (this as HTMLElement)
-							?.firstElementChild as HTMLElement;
-					}
-				}
-				nextFocusEle?.focus();
-			}
-		};
-	}
-
-
-	hide = function () {
-		this.menu.addClass("display-none");
-		this.scrollArea?.removeClass("scroll-disable");
-	};
-
-	isVisible = function () {
-		return !this.menu.hasClass("display-none");
-	};
-	remove = function () {
-		this.scrollArea.removeChild(this.menu);
-	};
+    menu: HTMLDivElement;
+    defaultCmds: CMD_TYPE[];
+    allCmds: CMD_TYPE[];
+    private selected = 0;
+    private results: MenuEntry[] = [];
+    constructor(private props: {
+        parent: HTMLElement; defaultCmds: CMD_TYPE[]; allCmds: CMD_TYPE[];
+        onMenu: (id: CMD_TYPE, action: SlashAction) => void;
+        entries: (ids: CMD_TYPE[]) => MenuEntry[];
+    }) {
+        this.defaultCmds = props.defaultCmds;
+        this.allCmds = props.allCmds;
+        this.menu = props.parent.createDiv({ cls: 'ta-panel ta-command' });
+        this.menu.setAttribute('role', 'listbox');
+        this.menu.setAttribute('aria-label', t('slashMenu'));
+        this.menu.addEventListener('mousedown', e => e.preventDefault());
+        this.hide();
+    }
+    search(query: string) {
+        this.results = this.props.entries(searchCommands(this.allCmds, this.defaultCmds, query));
+        this.selected = Math.max(0, this.results.findIndex(entry => !entry.reason));
+        this.render();
+        this.menu.scrollTop = 0;
+        if (this.selected > 0) this.highlight();
+    }
+    private render() {
+        this.menu.empty();
+        if (!this.results.length) this.menu.createDiv({ cls: 'ta-empty', text: t('noMatches') });
+        this.results.forEach(({ id, action, title, reason }, i) => {
+            const row = this.menu.createEl('button', { cls: 'ta-command-row', attr: { type: 'button', role: 'option', tabindex: '-1', 'data-action': action, 'aria-selected': String(i === this.selected), 'aria-disabled': String(!!reason) } });
+            row.title = reason ?? title;
+            icon(row.createSpan({ cls: 'ta-icon' }), CMD_CONFIG[id].icon);
+            row.createSpan({ cls: 'ta-command-label', text: title });
+            if (reason) row.createSpan({ cls: 'ta-command-reason', text: reason });
+            row.addEventListener('mousemove', () => { if (this.selected !== i) { this.selected = i; this.highlight(); } });
+            row.addEventListener('click', () => { if (!reason) this.props.onMenu(id, action); });
+        });
+    }
+    private highlight() {
+        Array.from(this.menu.children).forEach((el, i) => el.setAttribute('aria-selected', String(i === this.selected)));
+        // Only scroll the result list, never the editor or the document.
+        const row = this.menu.children[this.selected] as HTMLElement;
+        if (row) {
+            if (row.offsetTop < this.menu.scrollTop) this.menu.scrollTop = row.offsetTop;
+            if (row.offsetTop + row.offsetHeight > this.menu.scrollTop + this.menu.clientHeight) this.menu.scrollTop = row.offsetTop + row.offsetHeight - this.menu.clientHeight;
+        }
+    }
+    key(key: string) {
+        if (key === 'ArrowUp' || key === 'ArrowDown') {
+            if (this.results.length) this.selected = (this.selected + (key === 'ArrowUp' ? -1 : 1) + this.results.length) % this.results.length;
+            this.highlight(); return true;
+        }
+        if (key === 'Enter') {
+            const entry = this.results[this.selected];
+            if (entry && !entry.reason) this.props.onMenu(entry.id, entry.action);
+            return true;
+        }
+        return false;
+    }
+    display() { this.menu.hidden = false; }
+    hide() { this.menu.hidden = true; }
+    isVisible() { return !this.menu.hidden; }
+    remove() { this.menu.remove(); }
 }

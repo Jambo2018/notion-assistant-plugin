@@ -1,0 +1,227 @@
+import { App, editorInfoField, editorLivePreviewField, editorViewField, MarkdownFileInfo, Notice } from 'obsidian';
+import { EditorView, ViewUpdate, ViewPlugin } from '@codemirror/view';
+import { Prec } from '@codemirror/state';
+import { isolateHistory } from '@codemirror/commands';
+import { CommandMenu, placePanel } from '../components/command-menu';
+import { SelectionBtns, SelectionModel } from '../components/selection-menu';
+import { InsertLinkModal } from '../components/link-input-modal';
+import type { ExamplePluginSettings, CMD_TYPE } from '../components/plugin-setting';
+import { commandLabel, t } from '../i18n';
+import { blockAt, blockCommands, BlockType, convertBlock, Edit, Format, formatState, inlineSafe, lineRange, markdownLink, SlashAction, slashHasContent, slashTrigger, toggleFormat, toggleUnderline, Trigger } from './markdown';
+import { bookmarkTemplate, insertEdit } from './commands';
+import { linkParse } from '../util/util';
+
+export class EditorController {
+    readonly commands: CommandMenu;
+    readonly selection: SelectionBtns;
+    trigger?: Trigger;
+    private destroyed = false;
+    private triggerPath?: string;
+    private selectionDismissed = false;
+    private frame = 0;
+    private modal?: InsertLinkModal;
+    private pointerDown: (event: PointerEvent) => void;
+    constructor(readonly view: EditorView, private app: App, private settings: () => ExamplePluginSettings) {
+        const parent = view.dom.ownerDocument.body;
+        this.commands = new CommandMenu({ parent, defaultCmds: settings().cmdsSorting, allCmds: settings().commandOrder,
+            onMenu: (id, action) => this.run(id, true, action), entries: ids => this.menuEntries(ids) });
+        this.selection = new SelectionBtns(parent, (action, block) => this.selectionAction(action, block), () => { this.selectionDismissed = true; this.selection.hide(); this.view.focus(); }, () => this.measure(), () => this.blur());
+        this.pointerDown = e => {
+            const target = e.target as Node;
+            if (!view.dom.contains(target) && !this.commands.menu.contains(target) && !this.selection.contains(target)) this.close();
+        };
+        view.dom.ownerDocument.addEventListener('pointerdown', this.pointerDown);
+    }
+    info(): MarkdownFileInfo | undefined {
+        const field = editorInfoField ?? editorViewField;
+        return field ? this.view.state.field(field, false) : undefined;
+    }
+    private live() { return !!editorLivePreviewField && this.view.state.field(editorLivePreviewField, false) === true; }
+    private text() { return this.view.state.doc.toString(); }
+    private bounds() {
+        const r = this.view.scrollDOM.getBoundingClientRect(), w = this.view.dom.ownerDocument.defaultView!;
+        return new w.DOMRect(Math.max(0, r.left), Math.max(0, r.top), Math.max(0, Math.min(w.innerWidth, r.right) - Math.max(0, r.left)), Math.max(0, Math.min(w.innerHeight, r.bottom) - Math.max(0, r.top)));
+    }
+    private menuEntries(ids: CMD_TYPE[]) {
+        const trigger = this.trigger;
+        if (!trigger) return [];
+        const text = this.text(), hasContent = slashHasContent(text, trigger);
+        const showConversions = hasContent && trigger.query.length > 0;
+        const describe = (id: CMD_TYPE, action: SlashAction) => {
+            const converting = action === 'convert';
+            const title = t(converting ? 'convertTo' : hasContent ? 'insertBelow' : 'insert', { command: commandLabel(id) });
+            const edit = insertEdit(text, trigger.from, trigger.to, id, trigger, id === 'bookmark' ? bookmarkTemplate() : undefined, action);
+            return { id, action, title, reason: edit ? undefined : t(converting ? 'unsupportedConversion' : 'insertUnsupported') };
+        };
+        return ids.flatMap(id => showConversions && blockCommands[id]
+            ? [describe(id, 'insert'), describe(id, 'convert')]
+            : [describe(id, 'insert')]);
+    }
+    update(update: ViewUpdate) {
+        // An editor transaction can explicitly set an unchanged selection.
+        const selectionChanged = !update.startState.selection.eq(update.state.selection);
+        if (selectionChanged) this.selectionDismissed = false;
+        if (!this.live() || !this.info()?.file || update.state.readOnly || update.state.selection.ranges.length !== 1) { this.close(); return; }
+        const range = update.state.selection.main;
+        if (this.trigger && this.triggerPath !== this.info()?.file?.path) this.close();
+        if (this.trigger) {
+            this.trigger.from = update.changes.mapPos(this.trigger.from, -1);
+            const start = this.trigger.from, text = this.text();
+            if (!range.empty || text[start] !== '/' || range.head <= start || lineRange(text, start).to !== range.head || /[\s/]/.test(text.slice(start + 1, range.head))) this.trigger = undefined;
+            else this.trigger = { from: start, to: range.head, query: text.slice(start + 1, range.head) };
+        } else if (update.docChanged && range.empty && update.transactions.some(t => t.isUserEvent('input') && !t.isUserEvent('input.paste'))) {
+            let slashInserted = false;
+            update.changes.iterChanges((_a, _b, _c, _d, inserted) => { if (inserted.toString() === '/') slashInserted = true; });
+            if (slashInserted) {
+                this.trigger = slashTrigger(this.text(), range.head, this.settings().nonEmptyLineDisabled) ?? undefined;
+                this.triggerPath = this.info()?.file?.path;
+            }
+        }
+        if (this.trigger && this.view.hasFocus) {
+            this.selection.hide();
+            // Show the list before search resets its scroll position.
+            this.commands.display();
+            this.commands.search(this.trigger.query);
+        } else {
+            this.commands.hide();
+            const toolbarFocused = this.selection.contains(this.view.dom.ownerDocument.activeElement);
+            if (range.empty || this.settings().disableSelectionMenu || this.selectionDismissed || this.modal || !(this.view.hasFocus || toolbarFocused)) this.selection.hide();
+            else if (update.docChanged || selectionChanged || !this.selection.isVisible()) this.selection.display(this.selectionModel());
+        }
+        this.measure();
+    }
+    refresh() {
+        this.commands.defaultCmds = this.settings().cmdsSorting;
+        this.commands.allCmds = this.settings().commandOrder;
+        if (this.trigger) this.commands.search(this.trigger.query);
+        if (this.settings().disableSelectionMenu) this.selection.hide();
+    }
+    reposition() { this.measure(); }
+    private measure() {
+        const w = this.view.dom.ownerDocument.defaultView!;
+        w.cancelAnimationFrame(this.frame);
+        this.frame = w.requestAnimationFrame(() => {
+            if (this.destroyed) return;
+            const range = this.view.state.selection.main;
+            const rect = this.view.coordsAtPos(this.trigger ? this.trigger.from : range.head);
+            if (!rect) { this.close(); return; }
+            const bounds = this.bounds();
+            if (rect.bottom < bounds.top || rect.top > bounds.bottom) { this.close(); return; }
+            if (this.commands.isVisible()) placePanel(this.commands.menu, rect, bounds);
+            if (this.selection.isVisible()) this.selection.place(rect, bounds);
+        });
+    }
+    key(event: KeyboardEvent) {
+        if (event.isComposing || event.keyCode === 229 || this.view.composing) return false;
+        if (event.key === 'Escape' && (this.commands.isVisible() || this.selection.isVisible())) {
+            if (this.selection.dismissSubmenu()) return true;
+            this.selectionDismissed = true; this.close(); return true;
+        }
+        if (this.trigger && this.commands.isVisible()) {
+            if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Tab'].includes(event.key)) { this.close(); return false; }
+            return this.commands.key(event.key);
+        }
+        return false;
+    }
+    blur() {
+        const doc = this.view.dom.ownerDocument;
+        queueMicrotask(() => { if (!this.destroyed && !this.view.hasFocus && !this.selection.contains(doc.activeElement) && !this.commands.menu.contains(doc.activeElement)) this.close(); });
+    }
+    close() { this.trigger = undefined; this.commands.hide(); this.selection.hide(); }
+    apply(edit: Edit) {
+        if (this.destroyed || edit.from < 0 || edit.to > this.view.state.doc.length || this.view.state.readOnly) return;
+        if (this.view.state.sliceDoc(edit.from, edit.to) === edit.insert && this.view.state.selection.main.anchor === edit.anchor && this.view.state.selection.main.head === edit.head) { this.view.focus(); return; }
+        this.view.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.insert }, selection: { anchor: edit.anchor, head: edit.head }, annotations: isolateHistory.of('full') });
+        this.view.focus();
+    }
+    run(id: string, slash = false, action: SlashAction = 'insert') {
+        if (this.destroyed || this.view.state.readOnly || this.view.state.selection.ranges.length !== 1) return;
+        const range = this.view.state.selection.main, text = this.text(), trigger = slash ? this.trigger : undefined;
+        if (slash && !trigger) return;
+        if (!trigger && blockAt(text, range.from).reason) { new Notice(t('insertUnsupported')); return; }
+        const isBookmark = id === 'bookmark' || id === 'insert-bookmark';
+        const edit = insertEdit(text, range.from, range.to, id, trigger, isBookmark ? bookmarkTemplate() : undefined, action);
+        if (!edit) { new Notice(t('actionUnsupported')); return; }
+        if (isBookmark) { this.bookmark(trigger); return; }
+        this.close(); this.apply(edit);
+    }
+    private selectionModel(): SelectionModel {
+        const { from, to } = this.view.state.selection.main, text = this.text(), b = blockAt(text, from);
+        const formats = {} as SelectionModel['formats'];
+        for (const f of ['bold', 'italic', 'strike', 'code', 'highlight', 'underline', 'math'] as Format[]) formats[f] = { state: formatState(text, from, to, f), enabled: !!toggleFormat(text, from, to, f) };
+        return { blockType: b.type,
+            reason: to > b.to ? t('crossBlock') : b.reason && t(b.reason), nested: !!b.indent, formats,
+            link: { state: markdownLink(text, from, to) ? 'on' : 'off', enabled: !!markdownLink(text, from, to) || inlineSafe(text, from, to) && !/[\[\]\\]/.test(text.slice(from, to)) } };
+    }
+    private snapshot() {
+        const state = this.view.state, path = this.info()?.file?.path, range = state.selection.main;
+        return () => !this.destroyed && !this.view.state.readOnly && this.info()?.file?.path === path && this.view.state.doc.eq(state.doc) && this.view.state.selection.eq(state.selection) && this.view.state.selection.ranges.length === 1 && range.from <= this.view.state.doc.length;
+    }
+    private selectionAction(action: Format | 'link' | BlockType, block: boolean) {
+        const { from, to } = this.view.state.selection.main, text = this.text();
+        if (this.view.state.readOnly || this.view.state.selection.ranges.length !== 1) return;
+        if (action === 'link' && !block) { this.link(); return; }
+        const edit = block ? convertBlock(text, from, to, action as BlockType) : toggleFormat(text, from, to, action as Format);
+        if (edit) this.apply(edit);
+        else new Notice(t('selectionUnsupported'));
+    }
+    underline() {
+        if (this.view.state.selection.ranges.length !== 1) return;
+        const { from, to } = this.view.state.selection.main;
+        const edit = toggleUnderline(this.text(), from, to);
+        if (edit) this.apply(edit);
+    }
+    convert(target: BlockType) { this.selectionAction(target, true); }
+    private link() {
+        const { from, to } = this.view.state.selection.main, text = this.text(), old = markdownLink(text, from, to), valid = this.snapshot();
+        if (!old && (!inlineSafe(text, from, to) || /[\[\]\\]/.test(text.slice(from, to)))) return;
+        this.close();
+        const finish = () => { this.modal = undefined; if (!this.destroyed) this.view.focus(); };
+        this.modal = new InsertLinkModal(this.app, url => {
+            finish();
+            if (!valid()) { new Notice(t('linkTargetChanged')); return; }
+            const start = old?.from ?? from, end = old?.to ?? to, label = old?.label ?? text.slice(from, to);
+            const insert = `[${label}](${url})`;
+            this.apply({ from: start, to: end, insert, anchor: start + 1, head: start + 1 + label.length });
+        }, { initial: old?.url, onCancel: finish });
+        this.modal.open();
+    }
+    private bookmark(trigger?: Trigger) {
+        const valid = this.snapshot(), text = this.text(), { from, to } = this.view.state.selection.main;
+        this.close();
+        const finish = () => { this.modal = undefined; if (!this.destroyed) this.view.focus(); };
+        this.modal = new InsertLinkModal(this.app, async url => {
+            finish();
+            const result = await linkParse(url);
+            if (!valid()) { new Notice(t('bookmarkTargetChanged')); return; }
+            const fields = Object.entries(result).map(([key, value]) => `${key}:${String(value).replace(/[\r\n`]/g, ' ')}`).join('\n');
+            const edit = insertEdit(text, from, to, 'bookmark', trigger, bookmarkTemplate(fields));
+            if (edit) this.apply(edit);
+        }, { bookmark: true, onCancel: finish });
+        this.modal.open();
+    }
+    destroy() {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.view.dom.ownerDocument.defaultView!.cancelAnimationFrame(this.frame);
+        this.view.dom.ownerDocument.removeEventListener('pointerdown', this.pointerDown);
+        this.modal?.close(); this.commands.remove(); this.selection.remove();
+    }
+}
+
+/** Run before the host's editor keymaps so Enter applies the open menu. */
+export function createEditorExtension(app: App, settings: () => ExamplePluginSettings, editors: Set<EditorController>) {
+    return Prec.highest(ViewPlugin.fromClass(class {
+        controller: EditorController;
+        constructor(view: EditorView) {
+            this.controller = new EditorController(view, app, settings);
+            editors.add(this.controller);
+        }
+        update(update: ViewUpdate) { this.controller.update(update); }
+        destroy() { editors.delete(this.controller); this.controller.destroy(); }
+    }, { eventHandlers: {
+        keydown(event) { return this.controller.key(event); },
+        blur() { this.controller.blur(); },
+        scroll() { this.controller.reposition(); },
+    } }));
+}

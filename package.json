@@ -5,6 +5,7 @@
 	"main": "main.js",
 	"scripts": {
 		"dev": "node esbuild.config.mjs",
+		"test": "node --test tests/*.test.cjs",
 		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
 		"version": "node version-bump.mjs && git add manifest.json versions.json"
 	},
@@ -13,11 +14,17 @@
 	"repository": "https://github.com/Jambo2018/notion-assistant-plugin",
 	"license": "MIT",
 	"devDependencies": {
+		"@codemirror/commands": "^6.0.0",
+		"@codemirror/state": "6.7.6",
+		"@codemirror/view": "6.43.13",
+		"@lezer/common": "^1.0.0",
+		"@lezer/markdown": "^1.0.0",
 		"@types/node": "^16.11.6",
 		"@typescript-eslint/eslint-plugin": "5.29.0",
 		"@typescript-eslint/parser": "5.29.0",
 		"builtin-modules": "3.3.0",
 		"esbuild": "0.17.3",
+		"jsdom": "22.1.0",
 		"obsidian": "latest",
 		"tslib": "2.4.0",
 		"typescript": "4.7.4"

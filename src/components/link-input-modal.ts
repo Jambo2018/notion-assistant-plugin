@@ -1,63 +1,31 @@
-import { App, Modal, Setting, Notice, debounce } from "obsidian";
-import { VALID_URL_REG } from "../constants";
+import { App, Modal, Setting, Notice } from 'obsidian';
+import { t } from '../i18n';
 
-/**
- * url-input modal
- */
+export function validLink(url: string, bookmark = false) {
+    if (!url || /[\s<>()[\]\\\u0000-\u001f]/.test(url)) return false;
+    if (/^(?:javascript|data|vbscript):/i.test(url)) return false;
+    return bookmark ? /^https?:\/\/[^/]+/i.test(url) : !/^[a-z][\w+.-]*:/i.test(url) || /^(https?|mailto|obsidian):/i.test(url);
+}
 export class InsertLinkModal extends Modal {
-	linkUrl: string;
-	isOpen: boolean;
-	onSubmit: (linkUrl: string) => void;
-
-	constructor(app: App, onSubmit: (linkUrl: string) => void) {
-		super(app);
-		this.onSubmit = onSubmit;
-		this.isOpen = false;
-	}
-
-	onOpen() {
-		this.isOpen = true;
-		const { contentEl } = this;
-		this.linkUrl = "";
-		contentEl.createEl("h1", { text: "Insert a link bookmark" });
-
-		new Setting(contentEl)
-			.setName("Link URL")
-			.addText((text) =>
-				text.setValue(this.linkUrl).onChange((value) => {
-					this.linkUrl = value;
-				})
-			)
-			.setClass("link-input");
-
-		new Setting(contentEl).addButton((btn) =>
-			btn
-				.setButtonText("Insert")
-				.setCta()
-				.onClick(() => {
-					this.checkUrl(this.linkUrl);
-				})
-		);
-
-		this.containerEl.addEventListener("keydown", (evt) => {
-			if (evt.key === "Enter") {
-				this.checkUrl(this.linkUrl);
-			}
-		});
-	}
-
-	onClose() {
-		const { contentEl } = this;
-		contentEl.empty();
-		this.isOpen = false;
-	}
-
-	checkUrl = debounce((url: string) => {
-		if (VALID_URL_REG.test(url)) {
-			this.close();
-			this.onSubmit(url);
-		} else {
-			new Notice("Please input a valid url");
-		}
-	}, 10);
+    private submitted = false;
+    constructor(app: App, private submit: (url: string) => void, private options: { initial?: string; bookmark?: boolean; onCancel?: () => void } = {}) { super(app); }
+    onOpen() {
+        let value = this.options.initial ?? '';
+        this.contentEl.classList.add('ta-link-content');
+        this.contentEl.createEl('h2', { text: t(this.options.bookmark ? 'addBookmark' : this.options.initial ? 'editLink' : 'addLink') });
+        const apply = () => {
+            if (this.submitted) return;
+            const url = value.trim();
+            if (!validLink(url, this.options.bookmark)) { new Notice(t('invalidUrl')); return; }
+            this.submitted = true; this.close(); this.submit(url);
+        };
+        new Setting(this.contentEl).setName(t('linkUrl')).addText(input => {
+            input.setValue(value).onChange(v => value = v);
+            input.inputEl.addEventListener('keydown', e => {
+                if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); e.stopPropagation(); apply(); }
+            });
+        });
+        new Setting(this.contentEl).addButton(b => b.setButtonText(t('save')).setCta().onClick(apply));
+    }
+    onClose() { this.contentEl.empty(); if (!this.submitted) this.options.onCancel?.(); }
 }

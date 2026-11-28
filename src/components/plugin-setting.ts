@@ -1,9 +1,11 @@
 // import ExamplePlugin from "./main";
 import TypingAsstPlugin from "main";
-import { App, PluginSettingTab, Setting, ToggleComponent, setIcon } from "obsidian";
+import { App, PluginSettingTab, Setting, ToggleComponent } from "obsidian";
 import Sortable from "sortablejs";
 import { CMD_CONFIG, HEADING_MENU } from "src/constants";
+import { icon } from "../editor/icons";
 import { normalizeCommandOrder } from "src/command-order";
+import { commandLabel, t } from "../i18n";
 
 export type CMD_TYPE = (typeof HEADING_MENU)[number]
 export interface ExamplePluginSettings {
@@ -31,14 +33,14 @@ export class ExampleSettingTab extends PluginSettingTab {
 
         containerEl.createEl("h2", { text: "Typing Assistant" });
 
-        containerEl.createEl("p", { text: "For any questions or suggestions during use, please feel free to " }).createEl("a", {
-            text: "contact me",
+        containerEl.createEl("p", { text: t('feedback') }).createEl("a", {
+            text: t('contact'),
             href: "https://github.com/Jambo2018/notion-assistant-plugin",
         });
 
         new Setting(containerEl)
-            .setName("Non-empty Line Disabled")
-            .setDesc("The shortcut key `/` is only recognized at the first character of a blank line, ignoring lines of text in the input.")
+            .setName(t('blankLineOnly'))
+            .setDesc(t('blankLineOnlyDescription'))
             .addToggle((component) =>
                 component
                     .setValue(this.plugin.settings.nonEmptyLineDisabled)
@@ -50,8 +52,8 @@ export class ExampleSettingTab extends PluginSettingTab {
             );
 
         new Setting(containerEl)
-            .setName("Typing Placeholder")
-            .setDesc("Show \"💡Please input ‘ / ’ for more commands...\" prompt when typing on a blank line")
+            .setName(t('typingPlaceholder'))
+            .setDesc(t('typingPlaceholderDescription'))
             .addToggle((component) =>
                 component
                     .setValue(this.plugin.settings.showPlaceholder)
@@ -63,8 +65,8 @@ export class ExampleSettingTab extends PluginSettingTab {
             );
 
         new Setting(containerEl)
-            .setName("Selection Options")
-            .setDesc("Display shortcut options after selecting text")
+            .setName(t('selectionOptions'))
+            .setDesc(t('selectionOptionsDescription'))
             .addToggle((component) =>
                 component
                     .setValue(!this.plugin.settings.disableSelectionMenu)
@@ -76,8 +78,8 @@ export class ExampleSettingTab extends PluginSettingTab {
 
 
         new Setting(containerEl)
-            .setName("Commands Menu")
-            .setDesc("Drag any command to set its order in the menu and search results. Toggles only control visibility in the initial `/` menu; hidden commands remain searchable and usable. Keep at least 5 commands visible.")
+            .setName(t('commandsMenu'))
+            .setDesc(t('commandsMenuDescription'))
 
         const CmdSettings = containerEl.createDiv({ cls: "heading-config" })
 
@@ -103,10 +105,6 @@ export class ExampleSettingTab extends PluginSettingTab {
                 cmdsSorting: [...enabledSet],
             })
             Object.assign(this.plugin.settings, order)
-            if (this.plugin.commands) {
-                this.plugin.commands.defaultCmds = [...order.cmdsSorting]
-                this.plugin.commands.allCmds = [...order.commandOrder]
-            }
             updateToggleDisabledStates()
             this.hasChanged = true
             await this.plugin.saveSettings()
@@ -120,13 +118,13 @@ export class ExampleSettingTab extends PluginSettingTab {
                 attr: { 'data-cmd': cmd },
             })
             const IconDiv = HeaderItem.createDiv({ cls: 'heading-item-icon' })
-            setIcon(IconDiv, CMD_CONFIG[cmd].icon);
+            icon(IconDiv, CMD_CONFIG[cmd].icon);
             new Setting(HeaderItem)
-                .setName(CMD_CONFIG[cmd].title)
+                .setName(commandLabel(cmd))
                 .addToggle((component) => {
                     toggleMap.set(cmd, component)
                     component.setValue(isChecked)
-                        .setTooltip("Show in the initial / menu")
+                        .setTooltip(t('showInInitialMenu'))
                         .onChange(async (visible) => {
                             if (!visible && enabledSet.has(cmd) && enabledSet.size <= 5) {
                                 component.setValue(true)

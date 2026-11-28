@@ -16,7 +16,7 @@ function load(file) {
         compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2018, esModuleInterop: true },
     }).outputText;
     const localRequire = id => {
-        if (id === 'obsidian') return { setIcon() {} };
+        if (id === 'obsidian') return { getLanguage: () => 'en' };
         if (id.startsWith('.')) return load(path.resolve(path.dirname(full), id));
         return require(id);
     };
@@ -25,20 +25,10 @@ function load(file) {
 }
 const { normalizeCommandOrder } = load('src/command-order');
 const { HEADING_MENU } = load('src/constants');
-const { CommandMenu } = load('src/components/command-menu');
+const { searchCommands } = load('src/editor/search');
 
 function search(settings, query) {
-    global.createDiv = () => ({ addClass() {} });
-    const menu = new CommandMenu({
-        defaultCmds: settings.cmdsSorting,
-        allCmds: settings.commandOrder,
-        scrollArea: { appendChild() {}, removeClass() {} },
-        onMenu() {},
-    });
-    let result;
-    menu.generateMenu = commands => { result = commands; };
-    menu.search(query);
-    return result;
+    return searchCommands(settings.commandOrder, settings.cmdsSorting, query);
 }
 
 const visible = ['insert-todo-callout', 'insert-text', 'insert-heading1', 'insert-heading2', 'insert-heading3'];
