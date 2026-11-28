@@ -1,14 +1,16 @@
 # Typing Assistant for Obsidian
 
+**English** · [简体中文](./README.zh-CN.md)
+
 Typing Assistant brings two Notion-style editing shortcuts to Obsidian: type `/` to insert a block, or select text to format it with a floating toolbar. Keep your most-used commands visible and search for the rest when you need them.
 
-[Find Typing Assistant in Obsidian](https://community.obsidian.md/plugins/typing-assistant) · [Release 0.3.1](https://github.com/Jambo2018/notion-assistant-plugin/releases/tag/0.3.1)
+[Find Typing Assistant in Obsidian](https://community.obsidian.md/plugins/typing-assistant) · [Latest release](https://github.com/Jambo2018/notion-assistant-plugin/releases/latest)
 
 ![GitHub all releases](https://img.shields.io/github/downloads/jambo2018/notion-assistant-plugin/total)
 
 ## Demo
 
-![Typing Assistant Demo](/src/assets/demo.gif)
+![Typing Assistant Demo](./src/assets/demo.gif)
 
 ## Installation
 
@@ -36,12 +38,15 @@ The plugin follows Obsidian’s interface language. It supports English, Simplif
 - **Non-empty Line Disabled:** By default, typing `/` directly at the end of ordinary text also opens the slash menu. Turn this on to trigger it only on blank lines.
 - **Typing Placeholder:** Show or hide the hint to type `/` on a blank line.
 - **Selection Options:** Turn the floating toolbar on or off. It starts enabled on desktop and disabled on mobile.
-- **Commands Menu:** Drag commands to reorder them. The toggles change initial visibility, not whether a command can be searched. Keep at least five commands visible.
+- **Commands Menu:** Open the command list to change which commands appear when you type `/`. Search by name or alias to find a switch. Clear the search to reorder the full list using the drag handles or the up and down buttons. Keep at least five commands visible. Hidden commands remain searchable in the editor.
 
 ## Adding a translation
 
 Add a typed `LocaleCatalog` in `src/i18n/` using an existing locale such as `fr.ts` as a template. Translate the messages and command names, keep placeholders such as `{command}` intact, and add common search terms in `searchAliases` as needed. Register the catalog and any regional aliases in `src/i18n/locales.ts`, then run `yarn test` and `yarn build`.
 
-## What's new in 0.3.1
+## What's new in 0.3.2
 
-Visible and hidden commands now share one reorderable list. You can move a hidden command above a visible one in search results, and changing a command's visibility no longer moves it. Existing command order is preserved when you upgrade.
+- A more compact slash menu distinguishes inserting below from converting the current block. Converting a list parent to a heading promotes its child blocks and restarts the remaining ordered list at 1.
+- The floating toolbar supports underline and inline math, and keeps the block conversion submenu open briefly as you move the pointer into it.
+- The command settings page supports searching, toggling visibility, and reordering with drag handles or buttons.
+- The interface and slash command search support 11 languages, and this README is available in English and Simplified Chinese.
