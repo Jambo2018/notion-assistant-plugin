@@ -37,7 +37,7 @@ export interface Edit { from: number; to: number; insert: string; anchor: number
 type ConversionReason = 'unsupportedConversion' | 'multilineBlock' | 'listWithContinuation' | 'listWithChildren' | 'thematicBreak';
 const blockPrefix = /^(\s*)(?:(#{1,6})\s+|([-+*]|\d{1,9}[.)])\s+(?:\[([ xX])\]\s+)?)?/;
 export function lineRange(text: string, pos: number) {
-    const from = text.lastIndexOf('\n', pos - 1) + 1;
+    const from = pos === 0 ? 0 : text.lastIndexOf('\n', pos - 1) + 1;
     const next = text.indexOf('\n', pos);
     return { from, to: next < 0 ? text.length : next, text: text.slice(from, next < 0 ? text.length : next) };
 }
@@ -80,18 +80,270 @@ export function blockAt(text: string, pos: number, syntax = tree(text)): { type:
     if (/^\s*(?:[-*_]\s*){3,}$/.test(line.text)) reason = 'thematicBreak';
     return { ...line, type, prefix, body: line.text.slice(prefix.length), indent, reason };
 }
-export function convertBlock(text: string, from: number, to: number, target: BlockType): Edit | null {
-    const b = blockAt(text, from);
-    if (to > b.to || b.reason) return null;
-    if (b.indent && (target === 'text' || target.startsWith('heading'))) return null;
-    return changeBlockType(b, from, to, target);
+export const blockTypes: readonly BlockType[] = [
+    'text', 'heading1', 'heading2', 'heading3', 'heading4', 'heading5', 'heading6', 'bulletList', 'numberList', 'todo',
+];
+
+type BlockConversionReason = 'crossBlock' | 'unsupportedConversion' | 'thematicBreak';
+interface ConversionSource {
+    type: BlockType;
+    node: SyntaxNode;
+    item?: SyntaxNode;
+    from: number;
+    to: number;
+    bodyFrom: number;
+    bodyTo: number;
+    indent: string;
 }
-function changeBlockType(b: ReturnType<typeof blockAt>, from: number, to: number, target: BlockType): Edit {
-    const mark = target === 'todo' ? '- [ ] ' : target === 'bulletList' ? '- ' : target === 'numberList' ? '1. ' : target.startsWith('heading') ? '#'.repeat(Number(target.slice(-1))) + ' ' : '';
-    const prefix = b.type === target ? b.prefix : b.indent + mark;
-    const anchor = b.from + prefix.length + Math.max(0, from - b.from - b.prefix.length);
-    const head = b.from + prefix.length + Math.max(0, to - b.from - b.prefix.length);
-    return { from: b.from, to: b.to, insert: prefix + b.body, anchor, head };
+
+const convertibleNode = /^(Paragraph|Task|ATXHeading[1-6]|SetextHeading[12])$/;
+const listNode = /^(BulletList|OrderedList)$/;
+
+function conversionSource(text: string, from: number, to: number, syntax: Tree):
+    { source: ConversionSource; reason?: undefined } | { source?: undefined; reason: BlockConversionReason } {
+    const line = lineRange(text, from);
+    // A selection can start on the list marker, heading marker, or indentation.
+    const probe = Math.min(line.to, Math.max(from, line.from + blockPrefix.exec(line.text)![0].length));
+    const nodes = ancestors(text, probe < line.to ? probe + 1 : probe, syntax);
+    if (nodes.some(node => node.name === 'HorizontalRule')) return { reason: 'thematicBreak' };
+    const node = nodes.find(n => convertibleNode.test(n.name)) ?? nodes.find(n =>
+        n.name === 'ListItem' && n.firstChild?.name === 'ListMark' && !n.firstChild.nextSibling);
+    if (!node || protectedAt(text, probe, false, syntax)
+        || nodes.some(n => /^(Blockquote|Table|FencedCode|CodeBlock|HTMLBlock)$/.test(n.name))) {
+        return { reason: 'unsupportedConversion' };
+    }
+    const parent = node.parent;
+    const item = node.name === 'ListItem' ? node
+        : parent?.name === 'ListItem' && node.prevSibling?.name === 'ListMark' ? parent : undefined;
+    const marker = item?.firstChild?.from ?? node.from;
+    const start = lineRange(text, marker).from;
+    if (/\S/.test(text.slice(start, marker))) return { reason: 'unsupportedConversion' };
+    if (from < start || to > node.to) return { reason: 'crossBlock' };
+
+    const heading = /Heading([1-6])$/.exec(node.name);
+    const type: BlockType = heading ? `heading${heading[1]}` as BlockType
+        : node.name === 'Task' ? 'todo'
+        : item?.parent?.name === 'OrderedList' ? 'numberList'
+        : item ? 'bulletList' : 'text';
+    const mark = node.firstChild;
+    const hasOpeningMark = node.name === 'Task' || node.name === 'ListItem' || node.name.startsWith('ATXHeading');
+    const afterMark = hasOpeningMark ? mark?.to ?? node.from : node.from;
+    const end = text[node.to - 1] === '\r' && text[node.to] === '\n' ? node.to - 1 : node.to;
+    const bodyFrom = afterMark + /^[ \t]*/.exec(text.slice(afterMark, end))![0].length;
+    let bodyTo = end;
+    const last = node.lastChild;
+    if (node.name.startsWith('SetextHeading') && last?.name === 'HeaderMark') {
+        bodyTo = lineRange(text, last.from).from - 1;
+        if (text[bodyTo - 1] === '\r') bodyTo--;
+    } else if (node.name.startsWith('ATXHeading') && last?.name === 'HeaderMark' && last.from !== node.from) {
+        bodyTo = last.from;
+    }
+    const indent = text.slice(start, marker);
+    return { source: { type, node, item, from: start, to: end, bodyFrom, bodyTo, indent } };
+}
+
+function blockContainer(node: SyntaxNode): SyntaxNode | null {
+    let parent = node.parent;
+    while (parent && listNode.test(parent.name)) parent = parent.parent;
+    return parent;
+}
+
+function sameNode(a: SyntaxNode, b: SyntaxNode | undefined): boolean {
+    return a.name === b?.name && a.from === b.from && a.to === b.to;
+}
+
+type BlockChange = Pick<Edit, 'from' | 'to' | 'insert'>;
+type PositionMap = (pos: number, side?: -1 | 1) => number;
+
+function composeBlockChanges(text: string, changes: BlockChange[]) {
+    const from = changes[0].from;
+    let to = from, insert = '';
+    for (const change of changes) {
+        insert += text.slice(to, change.from) + change.insert;
+        to = change.to;
+    }
+    const map: PositionMap = (pos, side = 1) => {
+        let delta = 0;
+        for (const change of changes) {
+            if (pos < change.from || (pos === change.from && side < 0)) break;
+            if (pos < change.to) return change.from + delta;
+            delta += change.insert.length - (change.to - change.from);
+        }
+        return pos + delta;
+    };
+    return { from, to, insert, map };
+}
+
+function indentColumns(whitespace: string) {
+    let column = 0;
+    for (const ch of whitespace) column += ch === '\t' ? 4 - column % 4 : 1;
+    return column;
+}
+
+function reduceIndent(text: string, from: number, to: number, columns: number): BlockChange[] {
+    const changes: BlockChange[] = [];
+    for (let start = from; start < to;) {
+        const line = lineRange(text, start);
+        const whitespace = /^[ \t]*/.exec(line.text)![0];
+        if (whitespace) {
+            let consumed = 0, column = 0;
+            while (column < columns && consumed < whitespace.length) {
+                column += whitespace[consumed++] === '\t' ? 4 - column % 4 : 1;
+            }
+            const remainder = ' '.repeat(Math.max(0, column - columns));
+            const reduced = Math.max(0, indentColumns(whitespace) - columns);
+            // Preserve the remaining whitespace unless a shifted tab stop would change its depth.
+            if (indentColumns(remainder + whitespace.slice(consumed)) === reduced) {
+                changes.push({ from: line.from, to: line.from + consumed, insert: remainder });
+            } else {
+                changes.push({ from: line.from, to: line.from + whitespace.length, insert: ' '.repeat(reduced) });
+            }
+        }
+        start = line.to + 1;
+    }
+    return changes;
+}
+
+// Ignore list wrappers, which may legitimately split. Check the content, owner and
+// displayed number around the edit against the intended conversion.
+function blockStructure(text: string, syntax: Tree, source: ConversionSource, from: number, to: number,
+    map: PositionMap = pos => pos, expectedOwner = (parent: SyntaxNode | null): [string?, number?] =>
+        [parent?.name, parent ? map(parent.from) : undefined], restart?: SyntaxNode) {
+    const structure: string[] = [];
+    const numbers = new Map<number, number>();
+    syntax.iterate({ from, to, enter(ref) {
+        if (!ref.type.is('Block')) return false;
+        const node = ref.node;
+        let number: number | undefined;
+        const list = node.parent;
+        if (node.name === 'ListItem' && list?.name === 'OrderedList') {
+            number = sameNode(node, restart) ? 1 : numbers.get(list.from) ?? Number(/^\s*(\d+)/.exec(text.slice(node.from))?.[1]);
+            numbers.set(list.from, number + 1);
+        }
+        if (sameNode(node, source.node)) return false;
+        if (node.name === 'Document' || listNode.test(node.name) || sameNode(node, source.item)) return;
+        structure.push([node.name, map(node.from), map(node.to, -1),
+            ...expectedOwner(blockContainer(node)), number].join(':'));
+    } });
+    return structure.join('\n');
+}
+
+function restartOrderedList(text: string, first: SyntaxNode | undefined, delimiter?: string): BlockChange[] {
+    if (!first) return [];
+    const changes: BlockChange[] = [];
+    for (let item: SyntaxNode | null = first; item; item = delimiter ? item.nextSibling : null) {
+        const mark = item.firstChild;
+        if (mark?.name !== 'ListMark') break;
+        const original = text.slice(mark.from, mark.to);
+        const next = (item === first ? '1' : original.slice(0, -1)) + (delimiter ?? original.slice(-1));
+        if (original === next) continue;
+        const firstLine = lineRange(text, mark.from);
+        const gap = /^[ \t]*/.exec(text.slice(mark.to, firstLine.to))![0];
+        const column = indentColumns(text.slice(firstLine.from, mark.to).replace(/[^\t ]/g, ' '));
+        const contentColumn = indentColumns(' '.repeat(column) + gap);
+        const padding = contentColumn - column + original.length - next.length;
+        const width = Math.min(Math.max(1, padding), 4);
+        // Keep the marker's existing content column when Markdown permits that padding.
+        changes.push({ from: mark.from, to: mark.to + gap.length, insert: next + ' '.repeat(width) });
+        if (padding > width) changes.push(...reduceIndent(text, firstLine.to + 1, item.to, padding - width));
+    }
+    return changes;
+}
+
+function conversionPlan(text: string, syntax: Tree, source: ConversionSource, from: number, to: number, target: BlockType): Edit | null {
+    if (target === source.type) {
+        return { from: source.from, to: source.to, insert: text.slice(source.from, source.to), anchor: from, head: to };
+    }
+    const rawBody = text.slice(source.bodyFrom, source.bodyTo);
+    if (/(?:^|\n)[ \t]*(?:\$\$|%%)/.test(rawBody)) return null;
+    const heading = target.startsWith('heading');
+    // A heading has one source line. Keep explicit breaks and list continuations.
+    if (heading && (/(?: {2,}|\\)\r?\n/.test(rawBody) || (source.item && rawBody.includes('\n')))) return null;
+    const normalizeBody = (body: string) => heading ? body.replace(/[ \t]*\r?\n[ \t]*/g, ' ') : body;
+    const body = normalizeBody(rawBody);
+    const listMark = source.item?.firstChild;
+    const marker = listMark ? text.slice(listMark.from, listMark.to) : '';
+    const bullet = /^[-+*]$/.test(marker) ? marker : '-';
+    const mark = target === 'todo' ? bullet + ' [ ] ' : target === 'bulletList' ? bullet + ' '
+        : target === 'numberList' ? '1. ' : heading ? '#'.repeat(Number(target.slice(-1))) + ' ' : '';
+    const prefix = source.indent + mark;
+    let outer = source.node;
+    while (outer.parent && outer.parent.name !== 'Document') outer = outer.parent;
+    const scopeFrom = outer.prevSibling?.from ?? outer.from;
+    const scopeTo = outer.nextSibling?.to ?? outer.to;
+    const container = blockContainer(source.item ?? source.node);
+    const newline = text.slice(source.to, source.to + 2) === '\r\n' ? '\r\n' : '\n';
+    const promotedItem = heading ? source.item : undefined;
+    const firstChild = promotedItem && source.node.nextSibling;
+    const contentColumn = indentColumns(text.slice(source.from, source.node.from).replace(/[^\t ]/g, ' '));
+    const promoted = firstChild && promotedItem ? reduceIndent(text, lineRange(text, firstChild.from).from,
+        promotedItem.to, contentColumn - indentColumns(source.indent)) : [];
+    const restart = promotedItem?.parent?.name === 'OrderedList' ? promotedItem.nextSibling ?? undefined : undefined;
+    const reset = restartOrderedList(text, restart);
+    const lastChild = promotedItem?.lastChild;
+    // A promoted ordered list and the following ordered list can share a delimiter.
+    // Markdown needs a different delimiter to keep these two lists separate.
+    const followingMark = restart?.firstChild;
+    const alternativeReset = restart && followingMark && firstChild && lastChild?.name === 'OrderedList'
+        ? restartOrderedList(text, restart, text[followingMark.to - 1] === '.' ? ')' : '.')
+        : undefined;
+
+    // Try the compact form, then blank separators when the target would merge with a neighbor.
+    for (const numbering of alternativeReset ? [reset, alternativeReset] : [reset]) {
+        for (const [before, after] of [['', ''], ['', newline], [newline, ''], [newline, newline]]) {
+            const changes: BlockChange[] = [{
+                from: source.from, to: source.to, insert: before + prefix + body + (firstChild ? '' : after),
+            }, ...promoted];
+            if (firstChild && promotedItem && after) {
+                const end = text[promotedItem.to - 1] === '\r' ? promotedItem.to - 1 : promotedItem.to;
+                changes.push({ from: end, to: end, insert: after });
+            }
+            changes.push(...numbering);
+            const edit = composeBlockChanges(text, changes);
+            const { updated, syntax: parsed } = parseReplacement(text, edit.from, edit.to, edit.insert, syntax);
+            const start = source.from + before.length + prefix.length;
+            const next = conversionSource(updated, start, start, parsed).source;
+            if (next?.type !== target || next.bodyFrom !== start || next.bodyTo !== start + body.length) continue;
+            const nextContainer = blockContainer(next.item ?? next.node);
+            if (nextContainer?.name !== container?.name || nextContainer?.from !== container?.from) continue;
+            const owner = (parent: SyntaxNode | null): [string?, number?] => {
+                if (parent && sameNode(parent, promotedItem)) return [container?.name, container?.from];
+                if (parent && next.item && sameNode(parent, source.item)) return [parent.name, next.item.from];
+                return [parent?.name, parent ? edit.map(parent.from) : undefined];
+            };
+            const original = blockStructure(text, syntax, source, scopeFrom, scopeTo, edit.map, owner, restart);
+            if (original !== blockStructure(updated, parsed, next, Math.min(scopeFrom, source.from), edit.map(scopeTo))) continue;
+            const position = (pos: number) => start + normalizeBody(rawBody.slice(0, Math.max(0, pos - source.bodyFrom))).length;
+            return { from: edit.from, to: edit.to, insert: edit.insert, anchor: position(from), head: position(to) };
+        }
+    }
+    return null;
+}
+
+export function blockConversionOptions(text: string, from: number, to: number) {
+    const syntax = tree(text);
+    const { source, reason } = conversionSource(text, from, to, syntax);
+    if (!source) return { type: blockAt(text, from).type, reason, targets: [] };
+    // All six ATX markers have the same structure. Test a different level from the current one.
+    const heading = source.type === 'heading1' ? 'heading2' : 'heading1';
+    const allowsHeading = !!conversionPlan(text, syntax, source, from, to, heading);
+    const targets = blockTypes.filter(target => target === source.type || (target.startsWith('heading')
+        ? allowsHeading : !!conversionPlan(text, syntax, source, from, to, target)));
+    return { type: source.type, targets, reason: undefined };
+}
+
+export function convertBlock(text: string, from: number, to: number, target: BlockType): Edit | null {
+    const syntax = tree(text);
+    const { source } = conversionSource(text, from, to, syntax);
+    if (source) return conversionPlan(text, syntax, source, from, to, target);
+
+    // The existing task shortcut also works at a caret on a blank line.
+    const line = lineRange(text, from);
+    if (target !== 'todo' || from !== to || line.text.trim()) return null;
+    const withSlash = text.slice(0, line.to) + '/' + text.slice(line.to);
+    const trigger = slashTrigger(withSlash, line.to + 1, false);
+    const edit = trigger && slashEdit(withSlash, trigger, 'insert-todo', '- [ ] ');
+    return edit ? { ...edit, to: edit.to - 1 } : null;
 }
 export interface Trigger { from: number; to: number; query: string }
 function slashContinuesPath(before: string) {
@@ -137,9 +389,9 @@ function slashBlock(text: string, trigger: Trigger, line: ReturnType<typeof line
 }
 
 // Reuse the note's parsed regions while checking each candidate in the menu.
-function parseReplacement(text: string, from: number, to: number, insert: string) {
+function parseReplacement(text: string, from: number, to: number, insert: string, original = tree(text)) {
     const updated = text.slice(0, from) + insert + text.slice(to);
-    const fragments = TreeFragment.applyChanges(TreeFragment.addTree(tree(text)), [
+    const fragments = TreeFragment.applyChanges(TreeFragment.addTree(original), [
         { fromA: from, toA: to, fromB: from, toB: from + insert.length },
     ]);
     return { updated, syntax: markdown.parse(updated, fragments) };
@@ -209,32 +461,24 @@ export function slashEdit(text: string, trigger: Trigger, command: string, templ
     if (text.slice(trigger.from, trigger.to) !== '/' + trigger.query) return null;
     const line = lineRange(text, trigger.from);
     if (trigger.to !== line.to || protectedAt(text, trigger.from + 1)) return null;
+    const target = blockCommands[command];
+    const hasContent = slashHasContent(text, trigger);
+    if (action === 'convert') {
+        if (!target || !hasContent) return null;
+        const cleaned = text.slice(0, trigger.from) + text.slice(trigger.to);
+        const edit = convertBlock(cleaned, trigger.from, trigger.from, target);
+        if (!edit || edit.from > trigger.from || edit.to < trigger.from) return null;
+        return { ...edit, to: edit.to + trigger.to - trigger.from };
+    }
     const location = slashBlock(text, trigger, line);
     if (!location) return null;
     const { block, container, item, listContinuation } = location;
-    const hasContent = slashHasContent(text, trigger);
     const indent = /^[ \t]*/.exec(line.text)![0];
-    const target = blockCommands[command];
     if (listContinuation) {
         // A slash on its own line can become a title without rewriting the list item.
-        if (action !== 'insert' || !target?.startsWith('heading') || trigger.from !== line.from + indent.length) return null;
+        if (!target?.startsWith('heading') || trigger.from !== line.from + indent.length) return null;
         return insertHeadingAtListContinuation(text, line, container, indent, template, target);
     }
-    if (action === 'convert') {
-        if (!target || !hasContent || block.from < line.from || block.to !== line.to) return null;
-        if (item && container.name === 'ListItem' && (target === 'text' || target.startsWith('heading'))) return null;
-        const { updated, syntax } = parseReplacement(text, trigger.from, trigger.to, '');
-        const b = blockAt(updated, trigger.from, syntax);
-        // The parser can identify an independent paragraph or heading inside a list item,
-        // even if its parent item has other paragraphs or child blocks.
-        if (b.reason && (item || !['listWithContinuation', 'listWithChildren'].includes(b.reason))) return null;
-        const edit = { ...changeBlockType(b, trigger.from, trigger.from, target), to: trigger.to };
-        const start = edit.from + indent.length;
-        if (!preservesFollowingNumbers(text, item, listMarker(edit.insert))
-            || !slashBlockFits(text, edit, start, edit.from + edit.insert.length, container)) return null;
-        return edit;
-    }
-
     if (item && !hasContent && item.to !== line.to) return null;
     if (!item && hasContent && block.to !== line.to) return null;
     const marker = listMarker(template);

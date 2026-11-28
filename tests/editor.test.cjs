@@ -62,7 +62,7 @@ test('slash inserts independent blocks on the next line and keeps necessary para
         assert.equal(apply(source, insertEdit(source, trigger.from, trigger.to, id, trigger, custom)), '正文' + expected, id);
     }
 });
-test('nested standalone paragraphs keep their parent, and lazy continuations stay protected', () => {
+test('nested paragraphs keep their parent and a lazy continuation converts with its owning block', () => {
     const before = '1. 父\n\n   3.1. 子\n\n   ';
     const after = '\n2. 邻';
     const source = before + '3.2. 子 /q' + after;
@@ -82,11 +82,14 @@ test('nested standalone paragraphs keep their parent, and lazy continuations sta
         assert.equal(parent.from, 0);
         assert.equal(parent.nextSibling.from, updated.indexOf('2. 邻'));
     }
-    for (const text of ['1. 父\n   3.1. 子\n   3.2. 子 /q', '正文 /q\n同一段落']) {
+    for (const [text, converted] of [
+        ['1. 父\n   3.1. 子\n   3.2. 子 /q', '- [ ] 父\n   3.1. 子\n   3.2. 子 '],
+        ['正文 /q\n同一段落', '- [ ] 正文 \n同一段落'],
+    ]) {
         const pos = text.indexOf('/q') + 2;
-        for (const action of ['insert', 'convert']) {
-            assert.equal(insertEdit(text, pos, pos, 'insert-todo', md.slashTrigger(text, pos, false), undefined, action), null, text);
-        }
+        const trigger = md.slashTrigger(text, pos, false);
+        assert.equal(insertEdit(text, pos, pos, 'insert-todo', trigger), null);
+        assert.equal(apply(text, insertEdit(text, pos, pos, 'insert-todo', trigger, undefined, 'convert')), converted);
     }
 });
 test('new list templates keep a sibling nesting level and avoid restarting automatic numbering', () => {
@@ -101,11 +104,11 @@ test('new list templates keep a sibling nesting level and avoid restarting autom
     assert(insertEdit(ordered, pos, pos, 'insert-numberList', trigger));
 });
 test('a command on a list item first line inserts after its whole body and children', () => {
-    for (const [source, id, expected, templateEnd] of [
+    for (const [source, id, expected, templateEnd, converted] of [
         ['2. 原项/q\n/tod\n\n## 下文', 'insert-heading4', '2. 原项\n/tod\n#### \n\n## 下文', '#### '],
-        ['- 父项/q\n  - 子项', 'insert-todo', '- 父项\n  - 子项\n- [ ] ', '- [ ] '],
-        ['- 父\n  - 子/q\n    续文\n- 外层', 'insert-todo', '- 父\n  - 子\n    续文\n  - [ ] \n- 外层', '- [ ] '],
-        ['1. 父项/q\n   子段\n1. 自动编号后项', 'insert-numberList', '1. 父项\n   子段\n1. \n1. 自动编号后项', '子段\n1. '],
+        ['- 父项/q\n  - 子项', 'insert-todo', '- 父项\n  - 子项\n- [ ] ', '- [ ] ', '- [ ] 父项\n  - 子项'],
+        ['- 父\n  - 子/q\n    续文\n- 外层', 'insert-todo', '- 父\n  - 子\n    续文\n  - [ ] \n- 外层', '- [ ] ', '- 父\n  - [ ] 子\n    续文\n- 外层'],
+        ['1. 父项/q\n   子段\n1. 自动编号后项', 'insert-numberList', '1. 父项\n   子段\n1. \n1. 自动编号后项', '子段\n1. ', '1. 父项\n   子段\n1. 自动编号后项'],
     ]) {
         const cursor = source.indexOf('/q') + 2;
         const trigger = md.slashTrigger(source, cursor, false);
@@ -113,7 +116,9 @@ test('a command on a list item first line inserts after its whole body and child
         const updated = apply(source, edit);
         assert.equal(updated, expected);
         assert.equal(edit.head, updated.indexOf(templateEnd) + templateEnd.length);
-        assert.equal(insertEdit(source, cursor, cursor, id, trigger, undefined, 'convert'), null);
+        const conversion = insertEdit(source, cursor, cursor, id, trigger, undefined, 'convert');
+        if (converted) assert.equal(apply(source, conversion), converted);
+        else assert.equal(conversion, null);
     }
     for (const text of ['- [x] /q\n  - 子项', '1. 父项/q\n   子段\n1. 自动编号后项']) {
         const cursor = text.indexOf('/q') + 2;
@@ -172,12 +177,67 @@ test('URLs, paths, escapes, inline code, fences and frontmatter do not trigger',
     }
     assert(md.slashTrigger('/待办', 3, true));
 });
-test('unsupported block conversions do not change multiline paragraphs, child lists, tables, quotes or code', () => {
-    for (const text of ['第一行\n第二行', '- 父\n  - 子', '> 引用', '| a | b |\n|---|---|\n| c | d |', '```\nx\n```', '标题\n===']) {
-        assert.equal(md.convertBlock(text, 0, 1, 'todo'), null, text);
+test('block conversions preserve nested owners, continuations and neighboring numbers', () => {
+    for (const [text, term, target, expected] of [
+        ['1. 父\n   - [ ] 子\n2. 邻', '子', 'heading3', '1. 父\n   ### 子\n2. 邻'],
+        ['1. 父\n\n   - [ ] 子\n\n2. 邻', '子', 'text', '1. 父\n\n   子\n\n2. 邻'],
+        ['- 父\n\n  续段', '父', 'todo', '- [ ] 父\n\n  续段'],
+        ['- 父\n  - 子', '父', 'todo', '- [ ] 父\n  - 子'],
+        ['标题\n===', '标题', 'heading3', '### 标题'],
+        ['# 标题 ###\r\n\r\n其他', '标题', 'heading3', '### 标题 \r\n\r\n其他'],
+        ['第一行\n第二行', '第一行\n第二行', 'heading3', '### 第一行 第二行'],
+        ['1. 甲\n2. 乙\n3. 丙', '乙', 'heading3', '1. 甲\n### 乙\n1. 丙'],
+    ]) {
+        const start = text.indexOf(term);
+        const end = start + term.length;
+        const edit = md.convertBlock(text, start, end, target);
+        const updated = apply(text, edit);
+        assert.equal(updated, expected);
+        assert.equal(updated.slice(edit.anchor, edit.head), term.replace('\n', ' '));
+        assert(md.blockConversionOptions(text, start, end).targets.includes(target));
     }
-    assert.equal(md.convertBlock('一\n\n二', 0, 4, 'heading1'), null);
-    assert.equal(md.convertBlock('- 父\n  - 子', 8, 9, 'heading1'), null);
+    for (const text of ['', '- ', '# ']) {
+        assert.equal(apply(text, md.convertBlock(text, text.length, text.length, 'todo')), '- [ ] ');
+    }
+});
+
+test('list-to-heading conversion promotes children and restarts the split list', () => {
+    for (const [text, expected] of [
+        ['1. 父项\n\n   #### 子标题\n\n   子段落\n2. 邻项',
+            '#### 父项\n\n#### 子标题\n\n子段落\n1. 邻项'],
+        ['1. 父项\r\n   #### 子标题\r\n   子段落\r\n2. 邻项\r\n\r\n外层独立段',
+            '#### 父项\r\n#### 子标题\r\n子段落\r\n1. 邻项\r\n\r\n外层独立段'],
+        ['1. 甲\n1. 父项\n1. 丙', '1. 甲\n#### 父项\n1. 丙'],
+        ['- 父项\n  - 子项\n    - 孙项\n- 邻项', '#### 父项\n- 子项\n  - 孙项\n- 邻项'],
+        ['1. 父项\n   1. 子项\n2. 邻项\n3. 后项', '#### 父项\n1. 子项\n1) 邻项\n3) 后项'],
+        ['- 外层\n  1. 父项\n     #### 子标题\n\n     子段落\n  2. 邻项\n- 外层后项',
+            '- 外层\n  #### 父项\n  #### 子标题\n\n  子段落\n  1. 邻项\n- 外层后项'],
+        ['9. 父项\n10. 邻项\n    - 原子项\n11. 后项', '#### 父项\n1.  邻项\n    - 原子项\n11. 后项'],
+        ['-\t父项\n\t- 子项\n\t  - 孙项', '#### 父项\n- 子项\n  - 孙项'],
+    ]) {
+        const from = text.indexOf('父项');
+        const edit = md.convertBlock(text, from, from + 2, 'heading4');
+        assert.equal(apply(text, edit), expected);
+        assert.equal(expected.slice(edit.anchor, edit.head), '父项');
+    }
+});
+
+test('conversion rejects cross-block ranges, hard breaks and unplanned structure changes', () => {
+    for (const [text, term, target] of [
+        ['甲\n\n乙', '甲\n\n乙', 'heading3'],
+        ['第一行  \n第二行', '第一行', 'heading3'],
+        ['- 父\n  - 子', '父', 'text'],
+        ['1. 甲\n1. 乙\n1. 丙', '乙', 'todo'],
+        ['- 父\n续行\n  - 子', '父', 'heading3'],
+        ['> 引用', '引用', 'todo'],
+        ['| a | b |\n|---|---|\n| c | d |', 'a', 'todo'],
+        ['```\nx\n```', 'x', 'todo'],
+        ['***', '*', 'heading3'],
+    ]) {
+        const start = text.indexOf(term);
+        assert.equal(md.convertBlock(text, start, start + term.length, target), null, text);
+        assert(!md.blockConversionOptions(text, start, start + term.length).targets.includes(target), text);
+    }
 });
 test('standalone insert never guesses a query or deletes unselected text', () => {
     for (const text of ['保留正文', 'https://example.com/path']) {
@@ -245,7 +305,6 @@ test('checked tasks and existing ordered numbering survive idempotent conversion
     for (const [text, target] of [['- [x] 已完成', 'todo'], ['7. 第七项', 'numberList']]) {
         assert.equal(apply(text, md.convertBlock(text, 3, text.length, target)), text);
     }
-    assert.equal(md.convertBlock('- 父\n\n  续段', 0, 2, 'todo'), null);
     assert.equal(md.slashTrigger('$$\n/待办', 6, false), null);
     assert.equal(md.slashTrigger('%%\n/待办', 6, false), null);
 });
@@ -259,7 +318,6 @@ test('inline edits cannot create a block or emit unparsed delimiter-only markup'
     assert.equal(md.toggleFormat('**', 0, 2, 'bold'), null);
     assert.equal(md.toggleFormat('**# 标题**', 2, 6, 'bold'), null);
     assert.equal(md.toggleFormat('`# 标题`', 1, 5, 'code'), null);
-    assert.equal(md.convertBlock('- [x] 原文\n  续行', 0, 4, 'bulletList'), null);
 });
 
 test('restored underline and inline math preserve selected text and remove complete wrappers', () => {

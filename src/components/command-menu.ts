@@ -2,19 +2,18 @@ import { CMD_CONFIG } from '../constants';
 import type { CMD_TYPE } from './plugin-setting';
 import { searchCommands } from '../editor/search';
 import { icon } from '../editor/icons';
-import { t } from '../i18n';
+import { commandLabel, t } from '../i18n';
 import type { SlashAction } from '../editor/markdown';
 
 interface MenuEntry {
     id: CMD_TYPE;
     action: SlashAction;
-    title: string;
     reason?: string;
 }
 
-export function placePanel(menu: HTMLElement, rect: { top: number; bottom: number; left: number }, viewport: DOMRect, above = false) {
+export function placePanel(menu: HTMLElement, rect: { top: number; bottom: number; left: number }, viewport: DOMRect, above = false, maxHeight = 400) {
     menu.style.maxWidth = `${Math.max(100, viewport.width - 16)}px`;
-    menu.style.maxHeight = `${Math.min(400, Math.max(64, viewport.height - 16))}px`;
+    menu.style.maxHeight = `${Math.min(maxHeight, Math.max(64, viewport.height - 16))}px`;
     const width = menu.offsetWidth, height = menu.offsetHeight;
     const left = Math.max(viewport.left + 8, Math.min(rect.left, viewport.right - width - 8));
     const roomAbove = rect.top - viewport.top, roomBelow = viewport.bottom - rect.bottom;
@@ -30,10 +29,13 @@ export class CommandMenu {
     allCmds: CMD_TYPE[];
     private selected = 0;
     private results: MenuEntry[] = [];
+    private rows: HTMLButtonElement[] = [];
+    private readonly hint: HTMLDivElement;
+    private readonly list: HTMLDivElement;
     constructor(private props: {
         parent: HTMLElement; defaultCmds: CMD_TYPE[]; allCmds: CMD_TYPE[];
         onMenu: (id: CMD_TYPE, action: SlashAction) => void;
-        entries: (ids: CMD_TYPE[]) => MenuEntry[];
+        entries: (ids: CMD_TYPE[]) => { results: MenuEntry[]; insertBelow: boolean };
     }) {
         this.defaultCmds = props.defaultCmds;
         this.allCmds = props.allCmds;
@@ -41,35 +43,55 @@ export class CommandMenu {
         this.menu.setAttribute('role', 'listbox');
         this.menu.setAttribute('aria-label', t('slashMenu'));
         this.menu.addEventListener('mousedown', e => e.preventDefault());
+        this.hint = this.menu.createDiv({ cls: 'ta-command-hint', attr: { 'aria-hidden': 'true' } });
+        this.list = this.menu.createDiv({ cls: 'ta-command-results', attr: { role: 'presentation' } });
         this.hide();
     }
     search(query: string) {
-        this.results = this.props.entries(searchCommands(this.allCmds, this.defaultCmds, query));
+        const { results, insertBelow } = this.props.entries(searchCommands(this.allCmds, this.defaultCmds, query));
+        this.results = results;
         this.selected = Math.max(0, this.results.findIndex(entry => !entry.reason));
-        this.render();
-        this.menu.scrollTop = 0;
+        this.render(insertBelow);
+        this.list.scrollTop = 0;
         if (this.selected > 0) this.highlight();
     }
-    private render() {
-        this.menu.empty();
-        if (!this.results.length) this.menu.createDiv({ cls: 'ta-empty', text: t('noMatches') });
-        this.results.forEach(({ id, action, title, reason }, i) => {
-            const row = this.menu.createEl('button', { cls: 'ta-command-row', attr: { type: 'button', role: 'option', tabindex: '-1', 'data-action': action, 'aria-selected': String(i === this.selected), 'aria-disabled': String(!!reason) } });
-            row.title = reason ?? title;
+    private render(insertBelow: boolean) {
+        this.list.empty();
+        const showRowActions = this.results.some(entry => entry.action === 'convert');
+        this.hint.hidden = !insertBelow || !this.results.length || showRowActions;
+        if (!this.hint.hidden) this.hint.textContent = t('insertBelowAction');
+        if (!this.results.length) this.list.createDiv({ cls: 'ta-empty', text: t('noMatches') });
+        this.rows = this.results.map(({ id, action, reason }, i) => {
+            const command = commandLabel(id);
+            const title = t(action === 'convert' ? 'convertTo' : insertBelow ? 'insertBelow' : 'insert', { command });
+            const row = this.list.createEl('button', {
+                cls: 'ta-command-row',
+                attr: {
+                    type: 'button', role: 'option', tabindex: '-1', 'data-action': action,
+                    'aria-selected': String(i === this.selected), 'aria-disabled': String(!!reason),
+                    'aria-label': reason ? `${title}. ${reason}` : title,
+                },
+            });
             icon(row.createSpan({ cls: 'ta-icon' }), CMD_CONFIG[id].icon);
-            row.createSpan({ cls: 'ta-command-label', text: title });
+            const text = row.createSpan({ cls: 'ta-command-text' });
+            text.createSpan({ cls: 'ta-command-label', text: command });
+            if (showRowActions) {
+                text.createSpan({ cls: 'ta-command-action', text: t(action === 'convert' ? 'convertBlockAction' : 'insertBelowAction') });
+            }
             if (reason) row.createSpan({ cls: 'ta-command-reason', text: reason });
             row.addEventListener('mousemove', () => { if (this.selected !== i) { this.selected = i; this.highlight(); } });
             row.addEventListener('click', () => { if (!reason) this.props.onMenu(id, action); });
+            return row;
         });
     }
     private highlight() {
-        Array.from(this.menu.children).forEach((el, i) => el.setAttribute('aria-selected', String(i === this.selected)));
+        this.rows.forEach((row, i) => row.setAttribute('aria-selected', String(i === this.selected)));
         // Only scroll the result list, never the editor or the document.
-        const row = this.menu.children[this.selected] as HTMLElement;
+        const row = this.rows[this.selected];
         if (row) {
-            if (row.offsetTop < this.menu.scrollTop) this.menu.scrollTop = row.offsetTop;
-            if (row.offsetTop + row.offsetHeight > this.menu.scrollTop + this.menu.clientHeight) this.menu.scrollTop = row.offsetTop + row.offsetHeight - this.menu.clientHeight;
+            const bottom = row.offsetTop + row.offsetHeight;
+            if (row.offsetTop < this.list.scrollTop) this.list.scrollTop = row.offsetTop;
+            else if (bottom > this.list.scrollTop + this.list.clientHeight) this.list.scrollTop = bottom - this.list.clientHeight;
         }
     }
     key(key: string) {

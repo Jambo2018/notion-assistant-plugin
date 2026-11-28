@@ -12,11 +12,18 @@ import { t } from './src/i18n';
 export default class TypingAsstPlugin extends Plugin {
     settings: ExamplePluginSettings;
     private editors = new Set<EditorController>();
+    private pendingSettingsWrite = Promise.resolve();
     async loadSettings() {
         const saved = await this.loadData() ?? {};
         this.settings = Object.assign({ nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: Platform.isMobile }, saved, normalizeCommandOrder(saved));
     }
-    async saveSettings() { await this.saveData(this.settings); this.refreshSettings(); }
+    saveSettings(): Promise<void> {
+        this.refreshSettings();
+        const snapshot = { ...this.settings };
+        const write = this.pendingSettingsWrite.then(() => this.saveData(snapshot));
+        this.pendingSettingsWrite = write.catch(() => {});
+        return write;
+    }
     refreshSettings() {
         document.documentElement.style.setProperty('--show-empty-prompt', this.settings.showPlaceholder ? 'block' : 'none');
         document.documentElement.style.setProperty('--ta-empty-line-hint', JSON.stringify(t('emptyLineHint')));

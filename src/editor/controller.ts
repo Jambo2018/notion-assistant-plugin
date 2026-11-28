@@ -6,8 +6,8 @@ import { CommandMenu, placePanel } from '../components/command-menu';
 import { SelectionBtns, SelectionModel } from '../components/selection-menu';
 import { InsertLinkModal } from '../components/link-input-modal';
 import type { ExamplePluginSettings, CMD_TYPE } from '../components/plugin-setting';
-import { commandLabel, t } from '../i18n';
-import { blockAt, blockCommands, BlockType, convertBlock, Edit, Format, formatState, inlineSafe, lineRange, markdownLink, SlashAction, slashHasContent, slashTrigger, toggleFormat, toggleUnderline, Trigger } from './markdown';
+import { t } from '../i18n';
+import { blockAt, blockCommands, blockConversionOptions, BlockType, convertBlock, Edit, Format, formatState, inlineSafe, lineRange, markdownLink, SlashAction, slashHasContent, slashTrigger, toggleFormat, toggleUnderline, Trigger } from './markdown';
 import { bookmarkTemplate, insertEdit } from './commands';
 import { linkParse } from '../util/util';
 
@@ -44,18 +44,17 @@ export class EditorController {
     }
     private menuEntries(ids: CMD_TYPE[]) {
         const trigger = this.trigger;
-        if (!trigger) return [];
+        if (!trigger) return { results: [], insertBelow: false };
         const text = this.text(), hasContent = slashHasContent(text, trigger);
         const showConversions = hasContent && trigger.query.length > 0;
         const describe = (id: CMD_TYPE, action: SlashAction) => {
-            const converting = action === 'convert';
-            const title = t(converting ? 'convertTo' : hasContent ? 'insertBelow' : 'insert', { command: commandLabel(id) });
             const edit = insertEdit(text, trigger.from, trigger.to, id, trigger, id === 'bookmark' ? bookmarkTemplate() : undefined, action);
-            return { id, action, title, reason: edit ? undefined : t(converting ? 'unsupportedConversion' : 'insertUnsupported') };
+            return { id, action, reason: edit ? undefined : t(action === 'convert' ? 'unsupportedConversion' : 'insertUnsupported') };
         };
-        return ids.flatMap(id => showConversions && blockCommands[id]
+        const results = ids.flatMap(id => showConversions && blockCommands[id]
             ? [describe(id, 'insert'), describe(id, 'convert')]
             : [describe(id, 'insert')]);
+        return { results, insertBelow: hasContent };
     }
     update(update: ViewUpdate) {
         // An editor transaction can explicitly set an unchanged selection.
@@ -107,7 +106,7 @@ export class EditorController {
             if (!rect) { this.close(); return; }
             const bounds = this.bounds();
             if (rect.bottom < bounds.top || rect.top > bounds.bottom) { this.close(); return; }
-            if (this.commands.isVisible()) placePanel(this.commands.menu, rect, bounds);
+            if (this.commands.isVisible()) placePanel(this.commands.menu, rect, bounds, false, 300);
             if (this.selection.isVisible()) this.selection.place(rect, bounds);
         });
     }
@@ -146,11 +145,12 @@ export class EditorController {
         this.close(); this.apply(edit);
     }
     private selectionModel(): SelectionModel {
-        const { from, to } = this.view.state.selection.main, text = this.text(), b = blockAt(text, from);
+        const { from, to } = this.view.state.selection.main, text = this.text();
+        const conversion = blockConversionOptions(text, from, to);
         const formats = {} as SelectionModel['formats'];
         for (const f of ['bold', 'italic', 'strike', 'code', 'highlight', 'underline', 'math'] as Format[]) formats[f] = { state: formatState(text, from, to, f), enabled: !!toggleFormat(text, from, to, f) };
-        return { blockType: b.type,
-            reason: to > b.to ? t('crossBlock') : b.reason && t(b.reason), nested: !!b.indent, formats,
+        return { blockType: conversion.type,
+            reason: conversion.reason && t(conversion.reason), targets: conversion.targets, formats,
             link: { state: markdownLink(text, from, to) ? 'on' : 'off', enabled: !!markdownLink(text, from, to) || inlineSafe(text, from, to) && !/[\[\]\\]/.test(text.slice(from, to)) } };
     }
     private snapshot() {

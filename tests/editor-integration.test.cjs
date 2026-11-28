@@ -13,6 +13,7 @@ global.cancelAnimationFrame = dom.window.cancelAnimationFrame.bind(dom.window);
 dom.window.Range.prototype.getClientRects = () => [];
 dom.window.Range.prototype.getBoundingClientRect = () => new dom.window.DOMRect();
 const { EditorView, ViewPlugin, keymap } = require('@codemirror/view');
+const Sortable = require('sortablejs');
 function element(tag, options = {}) {
     const el = document.createElement(tag);
     if (options.cls) el.className = options.cls;
@@ -33,9 +34,18 @@ class Modal {
     open() { modals.push(this); this.onOpen(); }
     close() { this.onClose(); }
 }
+class ToggleComponent {
+    constructor(el) { this.toggleEl = el.createEl('input', { attr: { type: 'checkbox' } }); }
+    setValue(value) { this.toggleEl.checked = value; return this; }
+    setDisabled(disabled) { this.toggleEl.disabled = disabled; return this; }
+    setTooltip() { return this; }
+    onChange(cb) { this.toggleEl.addEventListener('change', () => cb(this.toggleEl.checked)); return this; }
+}
 class Setting {
     constructor(el) { this.el = el; }
     setName() { return this; }
+    setDesc() { return this; }
+    addToggle(fn) { fn(new ToggleComponent(this.el)); return this; }
     addText(fn) {
         const inputEl = this.el.createEl('input');
         const text = { inputEl, setValue(v) { inputEl.value = v; return text; }, onChange(cb) { inputEl.addEventListener('input', () => cb(inputEl.value)); return text; } };
@@ -47,7 +57,10 @@ class Setting {
         fn(b); return this;
     }
 }
-const obsidian = { getLanguage: () => 'zh', editorInfoField, editorViewField: editorInfoField, editorLivePreviewField, Modal, Setting, Notice: class { constructor(text) { notices.push(text); } }, setIcon() {}, request: () => new Promise(resolve => requests.push(resolve)) };
+class PluginSettingTab {
+    constructor(app) { this.app = app; this.containerEl = element('div'); }
+}
+const obsidian = { Plugin: class {}, getLanguage: () => 'zh', editorInfoField, editorViewField: editorInfoField, editorLivePreviewField, Modal, Setting, ToggleComponent, PluginSettingTab, Notice: class { constructor(text) { notices.push(text); } }, setIcon() {}, request: () => new Promise(resolve => requests.push(resolve)) };
 const cache = new Map();
 function load(file) {
     const full = path.resolve(__dirname, '..', file.endsWith('.ts') ? file : file + '.ts');
@@ -59,6 +72,7 @@ function load(file) {
 }
 const { createEditorExtension } = load('src/editor/controller');
 const { normalizeCommandOrder } = load('src/command-order');
+const { ExampleSettingTab } = load('src/components/plugin-setting');
 const { validLink } = load('src/components/link-input-modal');
 const controllers = [];
 function editor(doc = '') {
@@ -84,13 +98,104 @@ function submit(url) {
 function text(view) { return view.state.doc.toString(); }
 test.afterEach(() => { while (controllers.length) controllers.pop().destroy(); });
 
+test('rapid preference edits refresh immediately and save in order after a failed write', async () => {
+    const Plugin = load('main').default;
+    const plugin = new Plugin();
+    const writes = [];
+    const refreshed = [];
+    let failFirst;
+    plugin.settings = { showPlaceholder: true };
+    plugin.refreshSettings = () => refreshed.push(plugin.settings.showPlaceholder);
+    plugin.saveData = snapshot => {
+        writes.push(snapshot.showPlaceholder);
+        if (writes.length === 1) return new Promise((resolve, reject) => { failFirst = reject; });
+        return Promise.resolve();
+    };
+    const first = plugin.saveSettings();
+    plugin.settings.showPlaceholder = false;
+    const second = plugin.saveSettings();
+    assert.deepEqual(refreshed, [true, false]);
+    await Promise.resolve();
+    assert.deepEqual(writes, [true]);
+    failFirst(new Error('write failed'));
+    await assert.rejects(first, /write failed/);
+    await second;
+    assert.deepEqual(writes, [true, false]);
+});
+
+test('preferences apply immediately and the command manager preserves global order across searches and navigation', async (ctx) => {
+    const settings = { nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false, ...normalizeCommandOrder({}) };
+    const order = [...settings.commandOrder];
+    let saves = 0;
+    const tab = new ExampleSettingTab({}, { settings, async saveSettings() { saves++; } });
+    const page = document.body.appendChild(tab.containerEl);
+    ctx.after(() => { tab.hide(); page.remove(); });
+    tab.display();
+    const switches = page.querySelectorAll('input[type=checkbox]');
+    assert.deepEqual([...switches].map(s => s.checked), [false, true, true]);
+    for (const control of switches) control.click();
+    assert.deepEqual([settings.nonEmptyLineDisabled, settings.showPlaceholder, settings.disableSelectionMenu], [true, false, true]);
+    assert.equal(page.querySelector('[data-cmd]'), null);
+
+    page.querySelector('.ta-settings-manage').click();
+    const list = page.querySelector('[role=list]');
+    const sorter = Sortable.get(list);
+    const search = page.querySelector('input[type=search]');
+    const filter = text => { search.value = text; search.dispatchEvent(new dom.window.Event('input')); };
+    const escape = () => search.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const queryRow = (cmd) => list.querySelector('[data-cmd="' + cmd + '"]');
+    filter('checkbox');
+    assert.equal(sorter.option('disabled'), true);
+    const todo = queryRow('insert-todo');
+    assert.equal(todo.hidden, false);
+    assert.equal(queryRow('insert-heading1').hidden, true);
+    const checkbox = todo.querySelector('input');
+    const previous = checkbox.checked;
+    checkbox.click();
+    assert.equal(settings.cmdsSorting.includes('insert-todo'), !previous);
+    assert.deepEqual(settings.commandOrder, order);
+    filter('nonexistent-command');
+    assert.equal(page.querySelector('[role=status]').hidden, false);
+    escape();
+    assert.equal(search.value, '');
+    assert.equal(sorter.option('disabled'), false);
+    assert.equal(page.querySelector('[role=status]').hidden, true);
+
+    const first = list.firstElementChild;
+    const second = first.nextElementSibling;
+    assert.equal(first.querySelector('button').disabled, true);
+    const moveUp = second.querySelector('button');
+    moveUp.focus();
+    moveUp.click();
+    assert.equal(list.firstElementChild, second);
+    assert.deepEqual(settings.commandOrder.slice(0, 2), [second.dataset.cmd, first.dataset.cmd]);
+    assert.equal(document.activeElement, second.querySelectorAll('button')[1]);
+    list.insertBefore(first, second);
+    await sorter.option('onEnd')();
+    assert.deepEqual(settings.commandOrder, order);
+
+    for (const checked of list.querySelectorAll('input:checked')) checked.click();
+    assert.equal(settings.cmdsSorting.length, 5);
+    assert.equal(list.querySelectorAll('input:checked:disabled').length, 5);
+    escape();
+    assert.equal(Sortable.get(list), null);
+    assert.equal(document.activeElement, page.querySelector('.ta-settings-manage'));
+    assert.match(page.querySelector('.ta-settings-count').textContent, /5 \/ /);
+    const savedBeforeNavigation = saves;
+    page.querySelector('.ta-settings-manage').click();
+    assert.deepEqual([...page.querySelectorAll('[data-cmd]')].map(r => r.dataset.cmd), order);
+    page.querySelector('.ta-settings-back').click();
+    tab.hide();
+    assert.equal(saves, savedBeforeNavigation);
+});
+
 test('typing focus, no-results recovery, IME Enter, explicit range and Escape do not swallow input', () => {
     const { view, controller } = editor();
     type(view, '/'); type(view, 'nonesuch');
     assert(controller.commands.isVisible()); assert(controller.commands.menu.textContent.includes('没有匹配项'));
     assert.equal(document.activeElement, view.contentDOM);
     view.dispatch({ changes: { from: 1, to: view.state.doc.length }, selection: { anchor: 1 } }); type(view, '复选框');
-    assert(controller.commands.menu.textContent.includes('插入待办'));
+    assert(controller.commands.menu.querySelector('[aria-label="插入待办"]'));
     assert.equal(controller.key({ key: 'Enter', isComposing: true }), false);
     assert.equal(text(view), '/复选框');
     assert(press(view, 'Enter').defaultPrevented); assert.equal(text(view), '- [ ] ');
@@ -117,7 +222,10 @@ test('a slash-only heading inserts after adjacent lines or a task by keyboard or
             select(view, before.length, before.length);
             type(view, '/'); type(view, 'h4');
             const item = controller.commands.menu.querySelector('.ta-command-row');
-            assert.equal(item.title, '插入标题 4');
+            assert.equal(item.getAttribute('aria-label'), '插入标题 4');
+            assert(!item.hasAttribute('title'));
+            assert.equal(item.querySelector('.ta-command-label').textContent, '标题 4');
+            assert.equal(controller.commands.menu.querySelectorAll('.ta-command-row').length, 1);
             assert.equal(item.getAttribute('aria-disabled'), 'false');
             if (activate === 'keyboard') press(view, 'Enter');
             else item.click();
@@ -130,15 +238,17 @@ test('a slash-only heading inserts after adjacent lines or a task by keyboard or
     }
 });
 
-test('heading insertion works after a multiline paragraph while conversion stays disabled', () => {
-    const before = '上一行\n正文 ';
+test('heading insertion works after a paragraph with an explicit hard break', () => {
+    const before = '上一行  \n正文 ';
     const { view, controller } = editor(before);
     select(view, before.length, before.length);
     type(view, '/'); type(view, 'h4');
     const [insert, convert] = controller.commands.menu.querySelectorAll('.ta-command-row');
-    assert.equal(insert.title, '在下方插入标题 4');
+    assert.equal(insert.getAttribute('aria-label'), '在下方插入标题 4');
     assert.equal(insert.getAttribute('aria-disabled'), 'false');
     assert.equal(convert.getAttribute('aria-disabled'), 'true');
+    assert.equal(convert.querySelector('.ta-command-reason').textContent, '当前块暂不支持此转换');
+    assert(!convert.hasAttribute('title'));
     convert.click();
     assert.equal(text(view), before + '/h4');
     press(view, 'Enter');
@@ -158,7 +268,7 @@ test('heading edits stay disabled in quotes and list continuations that already 
     }
 });
 
-test('nonempty lines show conversion only while searching', () => {
+test('nonempty lines share the insert hint and show per-row actions for mixed results', () => {
     const before = '保留正文 ';
     const { view, controller } = editor(before);
     const menu = controller.commands.menu;
@@ -166,13 +276,31 @@ test('nonempty lines show conversion only while searching', () => {
     select(view, before.length, before.length);
     type(view, '/');
     const initial = titles();
-    assert(initial.includes('在下方插入标题 4'));
-    assert(!initial.some(title => title.startsWith('转换为')));
+    assert(initial.includes('标题 4'));
+    const hint = menu.querySelector('.ta-command-hint');
+    const list = menu.querySelector('.ta-command-results');
+    assert.equal(hint.nextElementSibling, list);
+    assert(!hint.hidden);
+    assert.equal(hint.textContent, '在下方插入');
+    assert.equal(menu.querySelector('.ta-command-action'), null);
+    const [first, second] = menu.querySelectorAll('.ta-command-row');
+    assert.equal(first.getAttribute('aria-selected'), 'true');
+    press(view, 'ArrowDown');
+    assert.deepEqual([...menu.querySelectorAll('[aria-selected="true"]')], [second]);
+    Object.defineProperty(list, 'clientHeight', { value: 260 });
+    list.scrollTop = 96;
+    press(view, 'ArrowUp');
+    assert.deepEqual([...menu.querySelectorAll('[aria-selected="true"]')], [first]);
+    assert.equal(list.scrollTop, 0);
 
     type(view, 'h4');
-    assert.deepEqual(titles(), ['在下方插入标题 4', '转换为标题 4']);
+    assert(hint.hidden);
+    assert.deepEqual(titles(), ['标题 4', '标题 4']);
+    assert.deepEqual([...menu.querySelectorAll('.ta-command-action')].map(el => el.textContent), ['在下方插入', '转换当前块']);
+    assert.deepEqual([...menu.querySelectorAll('[role="option"]')].map(el => el.getAttribute('aria-label')), ['在下方插入标题 4', '转换为标题 4']);
     view.dispatch({ changes: { from: before.length + 1, to: view.state.doc.length }, selection: { anchor: before.length + 1 } });
     assert.deepEqual(titles(), initial);
+    assert(!hint.hidden);
 });
 
 test('slash at the end of a numbered item inserts past a following slash in its body', () => {
@@ -181,7 +309,7 @@ test('slash at the end of a numbered item inserts past a following slash in its 
     const { view, controller } = editor(first + tail);
     select(view, first.length, first.length);
     type(view, '/'); type(view, 'h4');
-    assert.equal(controller.commands.menu.querySelector('[aria-selected="true"]').title, '在下方插入标题 4');
+    assert.equal(controller.commands.menu.querySelector('[aria-selected="true"]').getAttribute('aria-label'), '在下方插入标题 4');
     press(view, 'Enter');
     const expected = first + '\n/tod\n#### ';
     assert.equal(text(view), expected + '\n\n## 子段转换');
@@ -199,8 +327,8 @@ test('nonempty slash search inserts by default or explicitly converts by keyboar
         assert(controller.commands.isVisible());
         type(view, '复选框');
         const [insert, convert] = controller.commands.menu.querySelectorAll('.ta-command-row');
-        assert.equal(insert.title, '在下方插入待办');
-        assert.equal(convert.title, '转换为待办');
+        assert.equal(insert.getAttribute('aria-label'), '在下方插入待办');
+        assert.equal(convert.getAttribute('aria-label'), '转换为待办');
         assert.deepEqual([...controller.commands.menu.querySelectorAll('[aria-selected="true"]')], [insert]);
         if (choice === 'mouse') convert.click();
         else {
@@ -221,6 +349,7 @@ test('nonempty slash search inserts by default or explicitly converts by keyboar
 test('reopening the slash menu and changing the query scroll to the first selected result', () => {
     const { view, controller, settings } = editor();
     const menu = controller.commands.menu;
+    const list = menu.querySelector('.ta-command-results');
     Object.assign(settings, normalizeCommandOrder({
         ...settings,
         commandOrder: ['insert-todo', ...settings.commandOrder.filter(id => id !== 'insert-todo')],
@@ -228,35 +357,35 @@ test('reopening the slash menu and changing the query scroll to the first select
     controller.refresh();
     // A hidden element has no scroll box. Model that in jsdom while keeping its stored offset.
     let scrollTop = 0;
-    Object.defineProperty(menu, 'scrollTop', {
+    Object.defineProperty(list, 'scrollTop', {
         get: () => menu.hidden ? 0 : scrollTop,
         set: value => { if (!menu.hidden) scrollTop = value; },
     });
     const assertFirstSelected = () => {
         assert(!menu.hidden);
-        assert(menu.firstElementChild);
-        assert.deepEqual([...menu.querySelectorAll('[aria-selected="true"]')], [menu.firstElementChild]);
-        assert.equal(menu.scrollTop, 0);
+        assert(list.firstElementChild);
+        assert.deepEqual([...menu.querySelectorAll('[aria-selected="true"]')], [list.firstElementChild]);
+        assert.equal(list.scrollTop, 0);
         assert.equal(document.activeElement, view.contentDOM);
     };
 
     type(view, '/');
     assertFirstSelected();
     press(view, 'ArrowDown');
-    assert.equal(menu.children[1].getAttribute('aria-selected'), 'true');
-    menu.scrollTop = 250;
+    assert.equal(list.children[1].getAttribute('aria-selected'), 'true');
+    list.scrollTop = 250;
     type(view, 'heading');
     assertFirstSelected();
-    assert(menu.firstElementChild.textContent.includes('标题 1'));
+    assert(list.firstElementChild.textContent.includes('标题 1'));
 
-    menu.scrollTop = 150;
+    list.scrollTop = 150;
     press(view, 'Escape');
     assert(menu.hidden);
     press(view, 'Enter');
     press(view, 'Enter');
     type(view, '/');
     assertFirstSelected();
-    assert(menu.firstElementChild.textContent.includes('待办'));
+    assert(list.firstElementChild.textContent.includes('待办'));
     assert(press(view, 'Enter').defaultPrevented);
     assert.equal(text(view), '/heading\n\n- [ ] ');
 });
@@ -365,20 +494,74 @@ test('block type submenu stays open while the pointer crosses the gap and closes
     assert(view.hasFocus);
 });
 test('nested conversion options skip unsafe targets and choosing a type refreshes its checkmark', () => {
-    const { view, controller } = editor('  - 选中文字'); select(view, 4, 8);
+    const source = '- 选中文字\n  - 子项';
+    const { view, controller } = editor(source); select(view, 2, 6);
     const toolbar = controller.selection;
     toolbar.menu.querySelector('.ta-block-button').click();
-    assert(toolbar.submenu.querySelector('[aria-label="标题 1"]').disabled);
+    assert(!toolbar.submenu.querySelector('[aria-label="标题 1"]').disabled);
+    assert(toolbar.submenu.querySelector('[aria-label="普通文本"]').disabled);
     assert.equal(document.activeElement.getAttribute('aria-label'), '项目符号列表');
+    document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    assert.equal(document.activeElement.getAttribute('aria-label'), '标题 1');
     document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
     assert.equal(document.activeElement.getAttribute('aria-label'), '待办事项');
     document.activeElement.click();
-    assert.equal(text(view), '  - [ ] 选中文字');
+    assert.equal(text(view), '- [ ] 选中文字\n  - 子项');
     toolbar.menu.querySelector('.ta-block-button').click();
     assert.equal(toolbar.submenu.querySelector('[aria-checked="true"]').getAttribute('aria-label'), '待办事项');
     assert(press(view, 'Escape').defaultPrevented); assert(toolbar.submenu.hidden); assert(toolbar.isVisible());
     assert(press(view, 'Escape').defaultPrevented); assert(!toolbar.isVisible());
 });
+test('selection toolbar and slash search both convert a nested task to a heading', () => {
+    const source = '1. 父项\n   - [ ] 子任务\n2. 邻项';
+    const expected = '1. 父项\n   ### 子任务\n2. 邻项';
+    for (const entry of ['toolbar', 'slash']) {
+        const { view, controller } = editor(source);
+        const start = source.indexOf('子任务');
+        if (entry === 'toolbar') {
+            select(view, start, start + 3);
+            controller.selection.menu.querySelector('.ta-block-button').click();
+            const heading = controller.selection.submenu.querySelector('[aria-label="标题 3"]');
+            assert(!heading.disabled);
+            heading.click();
+        } else {
+            select(view, start + 3, start + 3);
+            type(view, '/'); type(view, 'h3');
+            const heading = controller.commands.menu.querySelector('[data-action="convert"]');
+            assert.equal(heading.getAttribute('aria-disabled'), 'false');
+            heading.click();
+        }
+        assert.equal(text(view), expected);
+        assert(undo(view));
+        assert.equal(text(view), entry === 'slash' ? source.replace('子任务', '子任务/h3') : source);
+    }
+});
+
+test('both conversion entries promote a parent list item and restart the following list', () => {
+    const source = '1. 前项\n2. 父项\n\n   #### 子标题\n\n   子段落\n3. 后项';
+    const expected = '1. 前项\n#### 父项\n\n#### 子标题\n\n子段落\n1. 后项';
+    const start = source.indexOf('父项'), end = start + 2;
+    for (const entry of ['toolbar', 'slash']) {
+        const { view, controller } = editor(source);
+        if (entry === 'toolbar') {
+            select(view, start, end);
+            controller.selection.menu.querySelector('.ta-block-button').click();
+            const heading = controller.selection.submenu.querySelector('[aria-label="标题 4"]');
+            assert(!heading.disabled);
+            heading.click();
+        } else {
+            select(view, end, end);
+            type(view, '/'); type(view, 'h4');
+            const heading = controller.commands.menu.querySelector('[data-action="convert"]');
+            assert.equal(heading.getAttribute('aria-disabled'), 'false');
+            heading.click();
+        }
+        assert.equal(text(view), expected);
+        assert(undo(view));
+        assert.equal(text(view), entry === 'slash' ? source.replace('父项', '父项/h4') : source);
+    }
+});
+
 test('conversion panel flips horizontally and stays within short or narrow editor bounds', () => {
     const { placeBlockMenu } = load('src/components/selection-menu');
     const menu = document.createElement('div');
@@ -523,7 +706,7 @@ test('English host locale renders English menus, formatting buttons, dialogs and
         'No matches. Keep typing or press Backspace to try again.');
     view.dispatch({ changes: { from: 1, to: view.state.doc.length }, selection: { anchor: 1 } });
     type(view, '复选框');
-    assert(controller.commands.menu.textContent.includes('Insert To-do List'));
+    assert(controller.commands.menu.querySelector('[aria-label="Insert To-do List"]'));
     press(view, 'Enter');
     assert.equal(text(view), '- [ ] ');
 
@@ -590,7 +773,7 @@ test('French Canadian inherits French in the editor and localized search keeps t
     assert.equal(menu.getAttribute('aria-label'), 'Insérer ou convertir');
     assert(!menu.textContent.includes('Encadré de tâches'));
     type(view, 'tâches');
-    assert.deepEqual([...menu.querySelectorAll('.ta-command-row')].map(row => row.title), [
+    assert.deepEqual([...menu.querySelectorAll('.ta-command-row')].map(row => row.getAttribute('aria-label')), [
         'Insérer Encadré de tâches', 'Insérer Liste de tâches',
     ]);
     press(view, 'ArrowDown');

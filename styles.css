@@ -166,68 +166,150 @@
 
 .ta-link-content button { cursor: pointer; }
 
-.heading-config {
+.ta-settings {
+    display: grid;
+    gap: 12px;
+    align-content: start;
+    color: var(--text-normal);
+}
+.ta-settings [hidden] { display: none !important; }
+
+.ta-settings-header {
     display: flex;
-    flex-direction: column;
-    max-width: 520px;
-    margin: 12px 0;
-    overflow: hidden;
-    background: var(--ta-surface);
-    border: 1px solid var(--ta-line);
-    border-radius: var(--ta-radius);
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 16px;
 }
 
-.heading-config > .heading-item {
-    display: flex;
+.ta-settings .ta-settings-header h2 { padding: 0; margin: 0; }
+.ta-settings-header a,
+.ta-settings .ta-settings-back {
+    display: inline-flex;
     align-items: center;
-    gap: 10px;
-    box-sizing: border-box;
-    width: 100%;
-    min-height: 44px;
-    padding: 6px 12px;
-    cursor: grab;
+    gap: 5px;
+    color: var(--text-muted);
+    font-size: var(--font-ui-small);
 }
+.ta-settings-header a:hover { color: var(--text-accent); }
+.ta-settings-header a span, .ta-settings-back span { display: inline-flex; }
+.ta-settings-header a svg { width: 13px; height: 13px; }
 
-.heading-config > .heading-item:active { cursor: grabbing; }
-.heading-config > .heading-item:hover { background: var(--background-modifier-hover); }
-.heading-item + .heading-item { border-top: 1px solid var(--ta-line); }
-.heading-item.is-hidden-command .setting-item-name { color: var(--text-muted); }
-
-/* The dotted grip identifies the existing draggable row. */
-.heading-item::before {
-    width: 8px;
-    height: 12px;
-    flex: 0 0 8px;
-    color: var(--text-faint);
-    background: radial-gradient(circle, currentColor 0.8px, transparent 1.1px) 0 0 / 4px 4px;
-    content: "";
-}
-
-.heading-item .setting-item {
-    flex: 1;
-    min-width: 0;
+.ta-settings h3 {
+    margin: 12px 0 -6px;
     padding: 0;
+    color: var(--text-muted);
+    font-size: var(--font-ui-small);
+    font-weight: 600;
+}
+
+.ta-settings .ta-settings-basic > .setting-item {
+    padding: 12px 0;
     margin: 0;
     background: transparent;
     border: 0;
+    border-block-end: 1px solid var(--ta-line);
+    border-radius: 0;
     box-shadow: none;
 }
+.ta-settings-basic .setting-item-info { min-width: 0; }
+.ta-settings-basic .setting-item-control { flex-shrink: 0; }
+.ta-settings .checkbox-container:not([aria-disabled="true"]) { cursor: pointer; }
 
-.heading-item .setting-item-info { margin-inline-end: 10px; }
-.heading-item .setting-item-control { flex-shrink: 0; padding: 0; margin: 0; }
-
-.heading-item-icon {
+.ta-settings button:not(:disabled) { cursor: pointer; }
+.ta-settings .ta-settings-manage {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    height: auto;
+    padding: 14px;
+    margin: 4px 0 0;
+    color: var(--text-normal);
+    background: var(--ta-inset);
+    border: 1px solid var(--ta-line);
+    border-radius: var(--ta-radius);
+    box-shadow: none;
+    text-align: start;
+    white-space: normal;
+}
+.ta-settings-manage strong { display: block; font-weight: 600; }
+.ta-settings .ta-settings-manage:hover { background: var(--background-modifier-hover); }
+.ta-settings-chevron { margin-inline-start: auto; }
+.ta-settings-menu-icon, .ta-settings-chevron, .ta-command-setting-icon, .ta-command-setting-grip {
     display: grid;
     place-items: center;
-    width: 26px;
-    height: 26px;
-    flex: 0 0 26px;
+    flex-shrink: 0;
     color: var(--text-muted);
-    background: var(--ta-inset);
+}
+.ta-settings-menu-icon {
+    width: 32px;
+    height: 32px;
+    background: var(--ta-surface);
+    border: 1px solid var(--ta-line);
     border-radius: var(--ta-control-radius);
 }
-
-.heading-item-icon > svg { width: 16px; height: 16px; stroke-width: 1.75px; }
+.ta-settings-count, .ta-settings .ta-settings-hint, .ta-settings-empty {
+    color: var(--text-muted);
+    font-size: var(--font-ui-small);
+    font-weight: normal;
+}
+.ta-settings-manage .ta-settings-count { display: block; margin-top: 3px; }
+.ta-settings .ta-settings-hint, .ta-settings .ta-settings-empty { padding: 0; margin: 0; }
+.ta-settings .ta-settings-empty { padding-block: 24px; text-align: center; }
+.ta-settings .ta-settings-back, .ta-command-moves button {
+    width: fit-content;
+    height: auto;
+    padding: 4px;
+    background: transparent;
+    border: 0;
+    border-radius: var(--ta-control-radius);
+    box-shadow: none;
+}
+.ta-settings .ta-settings-back { margin-inline-start: -4px; }
+.ta-settings .ta-settings-back:hover,
+.ta-command-moves button:not(:disabled):hover { color: var(--text-normal); background: var(--background-modifier-hover); }
+.ta-settings .ta-settings-search { width: 100%; min-width: 0; }
+.ta-command-settings-list {
+    max-height: min(52vh, 27rem);
+    overflow-y: auto;
+    border-block: 1px solid var(--ta-line);
+}
+.ta-command-setting {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 39px;
+    padding-inline: 4px;
+}
+.ta-command-setting:hover, .ta-command-setting:focus-within { background: var(--background-modifier-hover); }
+.ta-command-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ta-command-setting.is-hidden-command .ta-command-name { color: var(--text-muted); }
+.ta-command-setting-grip { align-self: stretch; width: 22px; cursor: grab; touch-action: none; }
+.ta-command-setting-grip:active { cursor: grabbing; }
+.ta-settings .is-filtered .ta-command-setting-grip { visibility: hidden; }
+.ta-settings .is-filtered .ta-command-moves { display: none; }
+.ta-settings svg { width: 16px; height: 16px; }
+.ta-command-moves { display: flex; gap: 2px; }
+.ta-command-moves button {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    color: var(--text-muted);
+}
+.ta-command-moves span { display: flex; }
+.ta-command-moves button:disabled { opacity: .3; }
+.ta-settings :is(button, a, input):focus-visible {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: -2px;
+}
+@media (pointer: coarse) {
+    .ta-command-setting { min-height: 46px; gap: 4px; }
+    .ta-command-moves button, .ta-settings .ta-settings-back { min-height: 44px; }
+    .ta-command-moves button { width: 40px; }
+    .ta-command-setting-grip { width: 32px; }
+}
 
 /* All editor popovers share the same surface and control states. */
 .ta-panel {
@@ -276,16 +358,35 @@
 
 .ta-panel button:is(:disabled, [aria-disabled="true"]) > .ta-icon { opacity: 0.6; }
 
-.ta-command { width: 304px; }
+.ta-command {
+    display: flex;
+    flex-direction: column;
+    width: 240px;
+    overflow: hidden;
+}
+
+.ta-command-hint {
+    flex-shrink: 0;
+    padding: 4px 8px 5px;
+    color: var(--text-muted);
+    font-size: var(--font-ui-smaller, 11px);
+    overflow-wrap: anywhere;
+}
+
+.ta-command-results {
+    position: relative;
+    min-height: 0;
+    overflow: auto;
+}
 
 .ta-command-row {
     display: grid;
-    grid-template-columns: 26px minmax(0, 1fr);
+    grid-template-columns: 18px minmax(0, 1fr);
     align-items: center;
     gap: 2px 9px;
     width: 100%;
-    min-height: 38px;
-    padding: 5px 8px;
+    min-height: 32px;
+    padding: 4px 8px;
     white-space: normal;
     overflow-wrap: anywhere;
 }
@@ -298,7 +399,29 @@
 }
 
 .ta-panel .ta-command-row[aria-selected="true"][aria-disabled="true"] { background: var(--ta-inset); }
-.ta-command-label { font-weight: 500; }
+
+.ta-command-text {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    min-width: 0;
+}
+
+.ta-command-action {
+    color: var(--text-muted);
+    font-size: var(--font-ui-smaller, 11px);
+}
+
+.ta-command-row[data-action="convert"] .ta-command-action {
+    padding-inline: 5px;
+    border: 1px solid var(--ta-line);
+    border-radius: 4px;
+}
+
+.ta-command-row[data-action="convert"][aria-disabled="false"] .ta-command-action {
+    color: var(--text-accent);
+}
 
 .ta-command-reason {
     grid-column: 2;
@@ -330,19 +453,6 @@
     height: 17px;
     stroke: currentColor;
     stroke-width: 1.75px;
-}
-
-.ta-command-row > .ta-icon {
-    width: 26px;
-    height: 26px;
-    background: var(--ta-inset);
-    border-radius: var(--ta-control-radius);
-}
-
-.ta-command-row[data-action="convert"] > .ta-icon {
-    color: var(--text-muted);
-    background: transparent;
-    box-shadow: inset 0 0 0 1px var(--ta-line);
 }
 
 .ta-selection { width: 188px; }
@@ -424,6 +534,7 @@
 
 @media (pointer: coarse) {
     .ta-selection { width: 206px; }
+    .ta-command { width: 304px; }
     .ta-command-row,
     .ta-panel .ta-block-button,
     .ta-panel .ta-block-option,

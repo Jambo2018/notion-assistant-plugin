@@ -1,14 +1,13 @@
-import { BlockType, Format, FormatState } from '../editor/markdown';
+import { blockTypes, BlockType, Format, FormatState } from '../editor/markdown';
 import { icon } from '../editor/icons';
 import { blockLabel, t } from '../i18n';
 import { placePanel } from './command-menu';
 
 export interface SelectionModel {
-    blockType: BlockType; reason?: string; nested: boolean;
+    blockType: BlockType; reason?: string; targets: readonly BlockType[];
     formats: Record<Format, { state: FormatState; enabled: boolean }>;
     link: { state: FormatState; enabled: boolean };
 }
-const blockTypes: BlockType[] = ['text', 'heading1', 'heading2', 'heading3', 'heading4', 'heading5', 'heading6', 'bulletList', 'numberList', 'todo'];
 const SUBMENU_CLOSE_DELAY_MS = 450;
 let menuId = 0;
 
@@ -97,8 +96,8 @@ export class SelectionBtns {
             const button = this.submenu.createEl('button', { cls: 'ta-block-option', attr: {
                 type: 'button', role: 'menuitemradio', tabindex: '-1', 'aria-label': label, 'aria-checked': String(current),
             } });
-            button.disabled = model.nested && (type === 'text' || type.startsWith('heading'));
-            button.title = button.disabled ? t('nestedListConversion') : label;
+            button.disabled = !model.targets.includes(type);
+            button.title = button.disabled ? t('unsupportedConversion') : label;
             icon(button.createSpan({ cls: 'ta-icon' }), type, type.startsWith('heading') ? `H${type.slice(-1)}` : 'T');
             button.createSpan({ cls: 'ta-block-label', text: label });
             if (current) icon(button.createSpan({ cls: 'ta-icon ta-block-check' }), 'check', '✓');
