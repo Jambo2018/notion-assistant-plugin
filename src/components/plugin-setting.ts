@@ -3,17 +3,24 @@ import { App, PluginSettingTab, Setting, ToggleComponent } from "obsidian";
 import Sortable from "sortablejs";
 import { CMD_CONFIG, HEADING_MENU } from "../constants";
 import { icon } from "../editor/icons";
-import { normalizeCommandOrder } from "../command-order";
+import { MIN_VISIBLE_COMMANDS, normalizeCommandOrder } from "../command-order";
+import { isCustomCommandId, newCustomCommandId } from "../custom-command";
+import type { CommandId, CustomCommand, CustomCommandId } from "../custom-command";
 import { activeLocale, commandLabel, commandSearchTerms, t } from "../i18n";
+import type { Messages } from "../i18n/catalog";
+import { CustomCommandModal, DeleteCustomCommandModal } from "./custom-command-modal";
+
+const repositoryUrl = 'https://github.com/Jambo2018/notion-assistant-plugin';
 
 export type CMD_TYPE = (typeof HEADING_MENU)[number];
 export interface ExamplePluginSettings {
     nonEmptyLineDisabled: boolean;
     showPlaceholder: boolean;
     disableSelectionMenu: boolean;
-    cmdsSorting: CMD_TYPE[];
-    disabledCmdsSorting: CMD_TYPE[];
-    commandOrder: CMD_TYPE[];
+    cmdsSorting: CommandId[];
+    disabledCmdsSorting: CommandId[];
+    commandOrder: CommandId[];
+    customCommands: CustomCommand[];
 }
 
 function visibilitySummary(settings: ExamplePluginSettings) {
@@ -41,13 +48,6 @@ export class ExampleSettingTab extends PluginSettingTab {
         const page = this.createPage();
         const header = page.createDiv({ cls: 'ta-settings-header' });
         header.createEl('h2', { text: 'Typing Assistant' });
-        const contact = header.createEl('a', {
-            text: t('contact'),
-            href: 'https://github.com/Jambo2018/notion-assistant-plugin',
-            attr: { title: t('feedback').trim() },
-        });
-        icon(contact.createSpan(), 'external-link', '↗');
-
         page.createEl('h3', { text: t('editorPreferences') });
         const basic = page.createDiv({ cls: 'ta-settings-basic' });
         const { settings } = this.plugin;
@@ -80,10 +80,22 @@ export class ExampleSettingTab extends PluginSettingTab {
         label.createSpan({ cls: 'ta-settings-count', text: visibilitySummary(settings) });
         icon(manage.createSpan({ cls: 'ta-settings-chevron' }), 'chevron-right', '›');
         manage.onclick = () => this.showCommands();
+
+        const support = page.createEl('footer', { cls: 'ta-settings-support' });
+        support.createEl('h3', { text: t('projectCommunity') });
+        const links = support.createDiv({ cls: 'ta-settings-support-links' });
+        const feedback = links.createEl('a', { href: repositoryUrl + '/issues', attr: { target: '_blank', rel: 'noopener noreferrer' } });
+        icon(feedback.createSpan(), 'message-square', '💬');
+        feedback.createSpan({ text: t('shareFeedback') });
+        icon(feedback.createSpan(), 'external-link', '↗');
+        const star = links.createEl('a', { href: repositoryUrl, attr: { target: '_blank', rel: 'noopener noreferrer' } });
+        icon(star.createSpan(), 'star', '☆');
+        star.createSpan({ text: t('starOnGitHub') });
+        icon(star.createSpan(), 'external-link', '↗');
         if (restoreFocus) manage.focus();
     }
 
-    private showCommands() {
+    private showCommands(focus?: CustomCommandId | 'add') {
         const page = this.createPage();
         const back = page.createEl('button', { cls: 'ta-settings-back', attr: { type: 'button' } });
         icon(back.createSpan(), 'chevron-left', '‹');
@@ -93,10 +105,13 @@ export class ExampleSettingTab extends PluginSettingTab {
         const header = page.createDiv({ cls: 'ta-settings-header' });
         const title = header.createEl('h2', { text: t('commandsMenu'), attr: { tabindex: '-1' } });
         const count = header.createSpan({ cls: 'ta-settings-count', attr: { 'aria-live': 'polite' } });
-        const search = page.createEl('input', {
+        const controls = page.createDiv({ cls: 'ta-command-controls' });
+        const search = controls.createEl('input', {
             cls: 'ta-settings-search',
             attr: { type: 'search', placeholder: t('findCommand'), 'aria-label': t('findCommand') },
         });
+        const add = controls.createEl('button', { cls: 'ta-add-custom-command', text: t('addCustomCommand'), attr: { type: 'button' } });
+        add.onclick = () => this.openCustomCommand(page);
         const hint = page.createEl('p', { cls: 'ta-settings-hint' });
         const list = page.createDiv({ cls: 'ta-command-settings-list', attr: { role: 'list', 'aria-label': t('commandsMenu') } });
         const empty = page.createEl('p', { cls: 'ta-settings-empty', text: t('noCommandMatches'), attr: { role: 'status' } });
@@ -104,19 +119,20 @@ export class ExampleSettingTab extends PluginSettingTab {
         const { settings } = this.plugin;
         const visible = new Set(settings.cmdsSorting);
         const locale = activeLocale();
-        const rows = new Map<CMD_TYPE, {
-            row: HTMLElement; terms: string[]; toggle: ToggleComponent; up: HTMLButtonElement; down: HTMLButtonElement;
+        const custom = new Map(settings.customCommands.map(command => [command.id, command]));
+        const rows = new Map<CommandId, {
+            row: HTMLElement; terms: string[]; toggle: ToggleComponent; up: HTMLButtonElement; down: HTMLButtonElement; edit?: HTMLButtonElement;
         }>();
 
         const update = () => {
-            const query = search.value.trim().toLocaleLowerCase();
+            const query = search.value.trim().normalize('NFC').toLocaleLowerCase();
             let matches = 0;
             for (const [cmd, { row, terms, toggle, up, down }] of rows) {
                 row.hidden = !terms.some(term => term.includes(query));
                 if (!row.hidden) matches++;
                 up.disabled = !!query || row === list.firstElementChild;
                 down.disabled = !!query || row === list.lastElementChild;
-                toggle.setDisabled(visible.size <= 5 && visible.has(cmd));
+                toggle.setDisabled(visible.size <= MIN_VISIBLE_COMMANDS && visible.has(cmd));
                 row.classList.toggle('is-hidden-command', !visible.has(cmd));
             }
             this.sortable?.option('disabled', !!query);
@@ -128,18 +144,39 @@ export class ExampleSettingTab extends PluginSettingTab {
         };
 
         const save = () => {
-            const commandOrder = Array.from(list.children, row => (row as HTMLElement).dataset.cmd as CMD_TYPE);
-            Object.assign(settings, normalizeCommandOrder({ commandOrder, cmdsSorting: [...visible] }));
+            const commandOrder = Array.from(list.children, row => (row as HTMLElement).dataset.cmd as CommandId);
+            Object.assign(settings, normalizeCommandOrder({ commandOrder, cmdsSorting: [...visible] }, settings.customCommands));
             update();
             return this.plugin.saveSettings();
         };
 
         for (const cmd of settings.commandOrder) {
-            const name = commandLabel(cmd, locale);
+            const builtIn = isCustomCommandId(cmd) ? undefined : cmd;
+            const command = isCustomCommandId(cmd) ? custom.get(cmd) : undefined;
+            if (!builtIn && !command) continue;
+            const name = builtIn ? commandLabel(builtIn, locale) : command!.name;
             const row = list.createDiv({ cls: 'ta-command-setting', attr: { 'data-cmd': cmd, role: 'listitem' } });
             icon(row.createSpan({ cls: 'ta-command-setting-grip' }), 'grip-vertical', '⠿');
-            icon(row.createSpan({ cls: 'ta-command-setting-icon' }), CMD_CONFIG[cmd].icon);
+            icon(row.createSpan({ cls: 'ta-command-setting-icon' }), builtIn ? CMD_CONFIG[builtIn].icon : 'file-text');
             row.createSpan({ cls: 'ta-command-name', text: name });
+            let edit: HTMLButtonElement | undefined;
+            if (command) {
+                const actions = row.createDiv({ cls: 'ta-custom-command-row-actions' });
+                const label = t('editCustomCommand', { command: name });
+                edit = actions.createEl('button', {
+                    cls: 'ta-edit-custom-command', attr: { type: 'button', title: label, 'aria-label': label },
+                });
+                icon(edit.createSpan(), 'pencil', '✎');
+                edit.onclick = () => this.openCustomCommand(page, command);
+                const deleteLabel = t('deleteNamedCustomCommand', { command: name });
+                const remove = actions.createEl('button', {
+                    cls: 'ta-delete-custom-command', attr: { type: 'button', title: deleteLabel, 'aria-label': deleteLabel },
+                });
+                icon(remove.createSpan(), 'trash-2', '×');
+                remove.onclick = () => new DeleteCustomCommandModal(this.app, name, () => this.saveCustomCommand(command.id), () => {
+                    if (this.containerEl.contains(page)) this.showCommands('add');
+                }).open();
+            }
             const moves = row.createDiv({ cls: 'ta-command-moves' });
             const moveButton = (direction: 'up' | 'down') => {
                 const upwards = direction === 'up';
@@ -163,7 +200,7 @@ export class ExampleSettingTab extends PluginSettingTab {
             const down = moveButton('down');
             const toggle = new ToggleComponent(row);
             toggle.setTooltip(t('showInInitialMenu')).setValue(visible.has(cmd)).onChange(value => {
-                if (!value && visible.has(cmd) && visible.size <= 5) {
+                if (!value && visible.has(cmd) && visible.size <= MIN_VISIBLE_COMMANDS) {
                     toggle.setValue(true);
                     return;
                 }
@@ -172,7 +209,8 @@ export class ExampleSettingTab extends PluginSettingTab {
                 return save();
             });
             toggle.toggleEl.setAttribute('aria-label', name + ' · ' + t('showInInitialMenu'));
-            rows.set(cmd, { row, up, down, toggle, terms: commandSearchTerms(cmd, locale).map(term => term.toLocaleLowerCase()) });
+            const terms = builtIn ? commandSearchTerms(builtIn, locale) : [name];
+            rows.set(cmd, { row, up, down, toggle, edit, terms: terms.map(term => term.normalize('NFC').toLocaleLowerCase()) });
         }
 
         this.sortable = new Sortable(list, { handle: '.ta-command-setting-grip', onEnd: save });
@@ -190,7 +228,43 @@ export class ExampleSettingTab extends PluginSettingTab {
             }
         });
         update();
-        title.focus();
+        const target = focus === 'add' ? add : focus && rows.get(focus)?.edit;
+        (target || title).focus();
+    }
+
+    private openCustomCommand(page: HTMLElement, command?: CustomCommand) {
+        const id = command?.id ?? newCustomCommandId();
+        new CustomCommandModal(this.app, command, draft => this.saveCustomCommand(id, draft), () => {
+            if (this.containerEl.contains(page)) this.showCommands(id);
+        }).open();
+    }
+
+    private async saveCustomCommand(id: CustomCommandId, draft?: Pick<CustomCommand, 'name' | 'text'>): Promise<keyof Messages | undefined> {
+        const { settings } = this.plugin;
+        if (!draft && settings.cmdsSorting.includes(id) && settings.cmdsSorting.length <= MIN_VISIBLE_COMMANDS) {
+            return 'customCommandDeleteBlocked';
+        }
+        const nameKey = (name: string) => name.normalize('NFC').toLowerCase();
+        if (draft && settings.customCommands.some(command => command.id !== id && nameKey(command.name) === nameKey(draft.name))) {
+            return 'customCommandDuplicate';
+        }
+        const previous = {
+            customCommands: settings.customCommands, commandOrder: settings.commandOrder,
+            cmdsSorting: settings.cmdsSorting, disabledCmdsSorting: settings.disabledCmdsSorting,
+        };
+        const customCommands = settings.customCommands.filter(command => command.id !== id);
+        if (draft) customCommands.push({ id, ...draft });
+        const next = { customCommands, ...normalizeCommandOrder(settings, customCommands) };
+        Object.assign(settings, next);
+        try {
+            await this.plugin.saveSettings();
+        } catch (error) {
+            if (settings.customCommands === next.customCommands && settings.commandOrder === next.commandOrder) {
+                Object.assign(settings, previous);
+                this.plugin.refreshSettings();
+            }
+            throw error;
+        }
     }
 
     hide() {

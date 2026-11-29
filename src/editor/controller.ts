@@ -3,12 +3,16 @@ import { EditorView, ViewUpdate, ViewPlugin } from '@codemirror/view';
 import { Prec } from '@codemirror/state';
 import { isolateHistory } from '@codemirror/commands';
 import { CommandMenu, placePanel } from '../components/command-menu';
+import type { MenuEntry } from '../components/command-menu';
 import { SelectionBtns, SelectionModel } from '../components/selection-menu';
 import { InsertLinkModal } from '../components/link-input-modal';
 import type { ExamplePluginSettings, CMD_TYPE } from '../components/plugin-setting';
-import { t } from '../i18n';
-import { blockAt, blockCommands, blockConversionOptions, BlockType, convertBlock, Edit, Format, formatState, inlineSafe, lineRange, markdownLink, SlashAction, slashHasContent, slashTrigger, toggleFormat, toggleUnderline, Trigger } from './markdown';
+import { isCustomCommandId } from '../custom-command';
+import { CMD_CONFIG } from '../constants';
+import { activeLocale, commandLabel, t } from '../i18n';
+import { blockAt, blockCommands, blockConversionOptions, BlockType, convertBlock, Edit, Format, formatState, inlineSafe, lineRange, markdownLink, SlashAction, slashHasContent, slashTextEdit, slashTrigger, toggleFormat, toggleUnderline, Trigger } from './markdown';
 import { bookmarkTemplate, insertEdit } from './commands';
+import { searchCommands } from './search';
 import { linkParse } from '../util/util';
 
 export class EditorController {
@@ -23,8 +27,8 @@ export class EditorController {
     private pointerDown: (event: PointerEvent) => void;
     constructor(readonly view: EditorView, private app: App, private settings: () => ExamplePluginSettings) {
         const parent = view.dom.ownerDocument.body;
-        this.commands = new CommandMenu({ parent, defaultCmds: settings().cmdsSorting, allCmds: settings().commandOrder,
-            onMenu: (id, action) => this.run(id, true, action), entries: ids => this.menuEntries(ids) });
+        this.commands = new CommandMenu({ parent,
+            onMenu: (id, action) => this.run(id, true, action), entries: query => this.menuEntries(query) });
         this.selection = new SelectionBtns(parent, (action, block) => this.selectionAction(action, block), () => { this.selectionDismissed = true; this.selection.hide(); this.view.focus(); }, () => this.measure(), () => this.blur());
         this.pointerDown = e => {
             const target = e.target as Node;
@@ -42,18 +46,29 @@ export class EditorController {
         const r = this.view.scrollDOM.getBoundingClientRect(), w = this.view.dom.ownerDocument.defaultView!;
         return new w.DOMRect(Math.max(0, r.left), Math.max(0, r.top), Math.max(0, Math.min(w.innerWidth, r.right) - Math.max(0, r.left)), Math.max(0, Math.min(w.innerHeight, r.bottom) - Math.max(0, r.top)));
     }
-    private menuEntries(ids: CMD_TYPE[]) {
+    private menuEntries(query: string) {
         const trigger = this.trigger;
         if (!trigger) return { results: [], insertBelow: false };
+        const { commandOrder, cmdsSorting, customCommands } = this.settings();
+        const ids = searchCommands(commandOrder, cmdsSorting, query, customCommands);
         const text = this.text(), hasContent = slashHasContent(text, trigger);
         const showConversions = hasContent && trigger.query.length > 0;
-        const describe = (id: CMD_TYPE, action: SlashAction) => {
+        const locale = activeLocale();
+        const custom = new Map(customCommands.map(command => [command.id, command]));
+        const describe = (id: CMD_TYPE, action: SlashAction): MenuEntry => {
             const edit = insertEdit(text, trigger.from, trigger.to, id, trigger, id === 'bookmark' ? bookmarkTemplate() : undefined, action);
-            return { id, action, reason: edit ? undefined : t(action === 'convert' ? 'unsupportedConversion' : 'insertUnsupported') };
+            return { id, name: commandLabel(id, locale), iconName: CMD_CONFIG[id].icon, action,
+                reason: edit ? undefined : t(action === 'convert' ? 'unsupportedConversion' : 'insertUnsupported') };
         };
-        const results = ids.flatMap(id => showConversions && blockCommands[id]
-            ? [describe(id, 'insert'), describe(id, 'convert')]
-            : [describe(id, 'insert')]);
+        const results = ids.flatMap((id): MenuEntry[] => {
+            if (isCustomCommandId(id)) {
+                const command = custom.get(id);
+                if (!command) return [];
+                const reason = slashTextEdit(text, trigger, command.text) ? undefined : t('insertUnsupported');
+                return [{ id, name: command.name, iconName: 'file-text', action: 'insert', atCursor: true, reason }];
+            }
+            return showConversions && blockCommands[id] ? [describe(id, 'insert'), describe(id, 'convert')] : [describe(id, 'insert')];
+        });
         return { results, insertBelow: hasContent };
     }
     update(update: ViewUpdate) {
@@ -90,8 +105,6 @@ export class EditorController {
         this.measure();
     }
     refresh() {
-        this.commands.defaultCmds = this.settings().cmdsSorting;
-        this.commands.allCmds = this.settings().commandOrder;
         if (this.trigger) this.commands.search(this.trigger.query);
         if (this.settings().disableSelectionMenu) this.selection.hide();
     }
@@ -137,6 +150,16 @@ export class EditorController {
         if (this.destroyed || this.view.state.readOnly || this.view.state.selection.ranges.length !== 1) return;
         const range = this.view.state.selection.main, text = this.text(), trigger = slash ? this.trigger : undefined;
         if (slash && !trigger) return;
+        if (isCustomCommandId(id)) {
+            if (!trigger || action !== 'insert' || !range.empty || range.head !== trigger.to || this.triggerPath !== this.info()?.file?.path) return;
+            const command = this.settings().customCommands.find(command => command.id === id);
+            const edit = command && slashTextEdit(text, trigger, command.text);
+            if (!edit) { new Notice(t('actionUnsupported')); return; }
+            // CodeMirror counts a line break as one position even when the snippet uses CRLF.
+            const cursor = edit.from + this.view.state.toText(edit.insert).length;
+            this.close(); this.apply({ ...edit, anchor: cursor, head: cursor });
+            return;
+        }
         if (!trigger && blockAt(text, range.from).reason) { new Notice(t('insertUnsupported')); return; }
         const isBookmark = id === 'bookmark' || id === 'insert-bookmark';
         const edit = insertEdit(text, range.from, range.to, id, trigger, isBookmark ? bookmarkTemplate() : undefined, action);

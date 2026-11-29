@@ -1,13 +1,14 @@
-import { CMD_CONFIG } from '../constants';
-import type { CMD_TYPE } from './plugin-setting';
-import { searchCommands } from '../editor/search';
+import type { CommandId } from '../custom-command';
 import { icon } from '../editor/icons';
-import { commandLabel, t } from '../i18n';
+import { t } from '../i18n';
 import type { SlashAction } from '../editor/markdown';
 
-interface MenuEntry {
-    id: CMD_TYPE;
+export interface MenuEntry {
+    id: CommandId;
+    name: string;
+    iconName: string;
     action: SlashAction;
+    atCursor?: boolean;
     reason?: string;
 }
 
@@ -25,20 +26,16 @@ export function placePanel(menu: HTMLElement, rect: { top: number; bottom: numbe
 /** Focus remains in the editor. This class owns presentation only. */
 export class CommandMenu {
     menu: HTMLDivElement;
-    defaultCmds: CMD_TYPE[];
-    allCmds: CMD_TYPE[];
     private selected = 0;
     private results: MenuEntry[] = [];
     private rows: HTMLButtonElement[] = [];
     private readonly hint: HTMLDivElement;
     private readonly list: HTMLDivElement;
     constructor(private props: {
-        parent: HTMLElement; defaultCmds: CMD_TYPE[]; allCmds: CMD_TYPE[];
-        onMenu: (id: CMD_TYPE, action: SlashAction) => void;
-        entries: (ids: CMD_TYPE[]) => { results: MenuEntry[]; insertBelow: boolean };
+        parent: HTMLElement;
+        onMenu: (id: CommandId, action: SlashAction) => void;
+        entries: (query: string) => { results: MenuEntry[]; insertBelow: boolean };
     }) {
-        this.defaultCmds = props.defaultCmds;
-        this.allCmds = props.allCmds;
         this.menu = props.parent.createDiv({ cls: 'ta-panel ta-command' });
         this.menu.setAttribute('role', 'listbox');
         this.menu.setAttribute('aria-label', t('slashMenu'));
@@ -48,7 +45,7 @@ export class CommandMenu {
         this.hide();
     }
     search(query: string) {
-        const { results, insertBelow } = this.props.entries(searchCommands(this.allCmds, this.defaultCmds, query));
+        const { results, insertBelow } = this.props.entries(query);
         this.results = results;
         this.selected = Math.max(0, this.results.findIndex(entry => !entry.reason));
         this.render(insertBelow);
@@ -57,13 +54,12 @@ export class CommandMenu {
     }
     private render(insertBelow: boolean) {
         this.list.empty();
-        const showRowActions = this.results.some(entry => entry.action === 'convert');
+        const showRowActions = this.results.some(entry => entry.action === 'convert' || (insertBelow && entry.atCursor));
         this.hint.hidden = !insertBelow || !this.results.length || showRowActions;
         if (!this.hint.hidden) this.hint.textContent = t('insertBelowAction');
         if (!this.results.length) this.list.createDiv({ cls: 'ta-empty', text: t('noMatches') });
-        this.rows = this.results.map(({ id, action, reason }, i) => {
-            const command = commandLabel(id);
-            const title = t(action === 'convert' ? 'convertTo' : insertBelow ? 'insertBelow' : 'insert', { command });
+        this.rows = this.results.map(({ id, action, name: command, iconName, atCursor, reason }, i) => {
+            const title = t(atCursor ? 'insertAtCursor' : action === 'convert' ? 'convertTo' : insertBelow ? 'insertBelow' : 'insert', { command });
             const row = this.list.createEl('button', {
                 cls: 'ta-command-row',
                 attr: {
@@ -72,11 +68,12 @@ export class CommandMenu {
                     'aria-label': reason ? `${title}. ${reason}` : title,
                 },
             });
-            icon(row.createSpan({ cls: 'ta-icon' }), CMD_CONFIG[id].icon);
+            icon(row.createSpan({ cls: 'ta-icon' }), iconName);
             const text = row.createSpan({ cls: 'ta-command-text' });
             text.createSpan({ cls: 'ta-command-label', text: command });
-            if (showRowActions) {
-                text.createSpan({ cls: 'ta-command-action', text: t(action === 'convert' ? 'convertBlockAction' : 'insertBelowAction') });
+            if (atCursor || showRowActions) {
+                const actionLabel = atCursor ? 'insertAtCursorAction' : action === 'convert' ? 'convertBlockAction' : 'insertBelowAction';
+                text.createSpan({ cls: 'ta-command-action', text: t(actionLabel) });
             }
             if (reason) row.createSpan({ cls: 'ta-command-reason', text: reason });
             row.addEventListener('mousemove', () => { if (this.selected !== i) { this.selected = i; this.highlight(); } });

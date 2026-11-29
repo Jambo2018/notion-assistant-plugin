@@ -457,10 +457,21 @@ function insertHeadingAtListContinuation(text: string, line: ReturnType<typeof l
     return contentIndent === indent ? null : plan(contentIndent);
 }
 
-export function slashEdit(text: string, trigger: Trigger, command: string, template: string, action: SlashAction = 'insert', cursorOffset = template.length): Edit | null {
+function activeSlashLine(text: string, trigger: Trigger) {
     if (text.slice(trigger.from, trigger.to) !== '/' + trigger.query) return null;
     const line = lineRange(text, trigger.from);
-    if (trigger.to !== line.to || protectedAt(text, trigger.from + 1)) return null;
+    return trigger.to === line.to && !protectedAt(text, trigger.from + 1) ? line : null;
+}
+
+export function slashTextEdit(text: string, trigger: Trigger, insert: string): Edit | null {
+    if (!insert || !activeSlashLine(text, trigger)) return null;
+    const cursor = trigger.from + insert.length;
+    return { from: trigger.from, to: trigger.to, insert, anchor: cursor, head: cursor };
+}
+
+export function slashEdit(text: string, trigger: Trigger, command: string, template: string, action: SlashAction = 'insert', cursorOffset = template.length): Edit | null {
+    const line = activeSlashLine(text, trigger);
+    if (!line) return null;
     const target = blockCommands[command];
     const hasContent = slashHasContent(text, trigger);
     if (action === 'convert') {

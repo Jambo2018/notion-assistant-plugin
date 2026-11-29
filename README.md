@@ -27,6 +27,8 @@ In Obsidian, open **Settings → Community plugins → Browse**, search for **Ty
 - **Slash menu at the cursor.** Insert headings, bulleted or numbered lists, checkboxes, tables, code blocks, and callouts such as Note and Quote. Use the arrow keys to navigate, Enter to run a command, or Esc to close the menu.
 - **Insert below or convert.** After existing text, type `/` to browse insert actions that keep your text and create a new block below it. Search for a heading, to-do item, or another supported block type to see its conversion action. The menu disables actions when it cannot preserve the surrounding Markdown structure.
 - **Searchable commands and custom order.** Choose what appears when you first type `/`. Hidden commands remain searchable. For example, with default settings, typing `/todo` can find **Todo Callout** even though it isn't in the initial menu. It's separate from **To-do List**, which inserts a checkbox.
+- **Custom commands.** Go to **Commands Menu → Add custom command** and enter a name and the text to insert. Type `/` and search by name to insert that text at the cursor, including whitespace and line breaks. New commands are searchable immediately. Use the command manager to show them in the initial menu, reorder them, edit them, or delete them.
+  Use the shortcuts beside **Text to insert** to add a two-character-wide indent, a full-width space, a tab, or a non-breaking space at the text cursor. In narrow windows, open **Insert special characters** to find the same shortcuts. The field lists any of these characters it contains.
 - **Floating formatting toolbar.** Select text to apply bold, italic, underline, strikethrough, highlight, inline code, inline math, or a link. Underline uses `<u>…</u>` and inline math uses `$…$`; select the complete formatted text and click again to remove the wrapper. The toolbar also lets you change the current line to a heading, checklist item, or list item.
 - **Bookmark cards.** Search for **Link BookMark** and enter a URL to insert a preview card in your note.
   Creating a bookmark card requests the URL you enter to retrieve its title and preview details. Displaying the card may load its favicon and cover image from their hosts.
@@ -44,9 +46,7 @@ The plugin follows Obsidian’s interface language. It supports English, Simplif
 
 Add a typed `LocaleCatalog` in `src/i18n/` using an existing locale such as `fr.ts` as a template. Translate the messages and command names, keep placeholders such as `{command}` intact, and add common search terms in `searchAliases` as needed. Register the catalog and any regional aliases in `src/i18n/locales.ts`, then run `yarn test` and `yarn build`.
 
-## What's new in 0.3.2
+## What's new in 0.3.3
 
-- A more compact slash menu distinguishes inserting below from converting the current block. Converting a list parent to a heading promotes its child blocks and restarts the remaining ordered list at 1.
-- The floating toolbar supports underline and inline math, and keeps the block conversion submenu open briefly as you move the pointer into it.
-- The command settings page supports searching, toggling visibility, and reordering with drag handles or buttons.
-- The interface and slash command search support 11 languages, and this README is available in English and Simplified Chinese.
+- Add reusable text snippets to the slash menu. Inserting a snippet replaces the slash query and can be undone in one step.
+- Use the links at the bottom of settings to share ideas, report issues, or star the repository on GitHub.

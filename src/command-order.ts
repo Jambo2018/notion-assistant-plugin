@@ -1,17 +1,21 @@
 import { HEADING_MENU } from "./constants";
-import type { CMD_TYPE } from "./components/plugin-setting";
+import type { CommandId, CustomCommand } from "./custom-command";
 
 interface CommandOrderSettings {
-    commandOrder: CMD_TYPE[];
-    cmdsSorting: CMD_TYPE[];
-    disabledCmdsSorting: CMD_TYPE[];
+    commandOrder: CommandId[];
+    cmdsSorting: CommandId[];
+    disabledCmdsSorting: CommandId[];
 }
 
+export const MIN_VISIBLE_COMMANDS = 5;
+
 /** Keep visibility separate from order; migrate the two legacy groups without reshuffling them. */
-export function normalizeCommandOrder(settings: Partial<CommandOrderSettings>): CommandOrderSettings {
+export function normalizeCommandOrder(settings: Partial<CommandOrderSettings>, custom: readonly CustomCommand[] = []): CommandOrderSettings {
     const initialMenu = HEADING_MENU.filter(cmd => cmd === "insert-note-callout" || !cmd.includes("callout"));
-    const validCommands = (value: unknown): CMD_TYPE[] => Array.isArray(value)
-        ? value.filter((cmd): cmd is CMD_TYPE => HEADING_MENU.includes(cmd))
+    const allCommands: CommandId[] = [...HEADING_MENU, ...custom.map(command => command.id)];
+    const known = new Set(allCommands);
+    const validCommands = (value: unknown): CommandId[] => Array.isArray(value)
+        ? value.filter((cmd): cmd is CommandId => known.has(cmd))
         : [];
     const enabled = validCommands(settings.cmdsSorting ?? initialMenu);
     const hidden = validCommands(settings.disabledCmdsSorting);
@@ -19,7 +23,7 @@ export function normalizeCommandOrder(settings: Partial<CommandOrderSettings>): 
         ...validCommands(settings.commandOrder),
         ...enabled,
         ...hidden,
-        ...HEADING_MENU,
+        ...allCommands,
     ])];
     const enabledSet = new Set(enabled);
     return {

@@ -183,7 +183,6 @@
 }
 
 .ta-settings .ta-settings-header h2 { padding: 0; margin: 0; }
-.ta-settings-header a,
 .ta-settings .ta-settings-back {
     display: inline-flex;
     align-items: center;
@@ -191,9 +190,7 @@
     color: var(--text-muted);
     font-size: var(--font-ui-small);
 }
-.ta-settings-header a:hover { color: var(--text-accent); }
-.ta-settings-header a span, .ta-settings-back span { display: inline-flex; }
-.ta-settings-header a svg { width: 13px; height: 13px; }
+.ta-settings-back span { display: inline-flex; }
 
 .ta-settings h3 {
     margin: 12px 0 -6px;
@@ -235,6 +232,33 @@
 }
 .ta-settings-manage strong { display: block; font-weight: 600; }
 .ta-settings .ta-settings-manage:hover { background: var(--background-modifier-hover); }
+.ta-settings-support {
+    display: grid;
+    gap: 6px;
+    margin-block-start: 6px;
+    padding-block-start: 12px;
+    border-block-start: 1px solid var(--ta-line);
+}
+.ta-settings .ta-settings-support h3 { margin: 0; }
+.ta-settings-support-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 16px;
+}
+.ta-settings-support-links a {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 30px;
+    color: var(--text-muted);
+    font-size: var(--font-ui-small);
+    text-decoration: none;
+    cursor: pointer;
+}
+.ta-settings-support-links a:hover { color: var(--text-accent); text-decoration: underline; }
+.ta-settings-support-links a span { display: inline-flex; }
+.ta-settings-support-links a svg { width: 13px; height: 13px; }
 .ta-settings-chevron { margin-inline-start: auto; }
 .ta-settings-menu-icon, .ta-settings-chevron, .ta-command-setting-icon, .ta-command-setting-grip {
     display: grid;
@@ -257,7 +281,7 @@
 .ta-settings-manage .ta-settings-count { display: block; margin-top: 3px; }
 .ta-settings .ta-settings-hint, .ta-settings .ta-settings-empty { padding: 0; margin: 0; }
 .ta-settings .ta-settings-empty { padding-block: 24px; text-align: center; }
-.ta-settings .ta-settings-back, .ta-command-moves button {
+.ta-settings .ta-settings-back, .ta-command-moves button, .ta-custom-command-row-actions button {
     width: fit-content;
     height: auto;
     padding: 4px;
@@ -268,7 +292,17 @@
 }
 .ta-settings .ta-settings-back { margin-inline-start: -4px; }
 .ta-settings .ta-settings-back:hover,
-.ta-command-moves button:not(:disabled):hover { color: var(--text-normal); background: var(--background-modifier-hover); }
+.ta-command-moves button:not(:disabled):hover,
+.ta-custom-command-row-actions button:hover { color: var(--text-normal); background: var(--background-modifier-hover); }
+.ta-custom-command-row-actions .ta-delete-custom-command:hover { color: var(--text-error); }
+.ta-command-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.ta-command-controls .ta-settings-search { flex: 1 1 12rem; }
+.ta-add-custom-command { cursor: pointer; max-width: 100%; white-space: normal; height: auto; }
 .ta-settings .ta-settings-search { width: 100%; min-width: 0; }
 .ta-command-settings-list {
     max-height: min(52vh, 27rem);
@@ -280,7 +314,15 @@
     align-items: center;
     gap: 8px;
     min-height: 39px;
-    padding-inline: 4px;
+    padding-inline: 4px 12px;
+}
+@media (pointer: fine) {
+    .ta-command-setting > .checkbox-container {
+        --toggle-width: var(--toggle-s-width, 34px);
+        --toggle-border-width: var(--toggle-s-border-width, 2px);
+        --toggle-thumb-width: var(--toggle-s-thumb-width, 15px);
+        --toggle-thumb-height: var(--toggle-s-thumb-height, 15px);
+    }
 }
 .ta-command-setting:hover, .ta-command-setting:focus-within { background: var(--background-modifier-hover); }
 .ta-command-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -290,15 +332,16 @@
 .ta-settings .is-filtered .ta-command-setting-grip { visibility: hidden; }
 .ta-settings .is-filtered .ta-command-moves { display: none; }
 .ta-settings svg { width: 16px; height: 16px; }
-.ta-command-moves { display: flex; gap: 2px; }
-.ta-command-moves button {
+.ta-command-moves, .ta-custom-command-row-actions { display: flex; gap: 2px; }
+.ta-custom-command-row-actions { flex: none; }
+.ta-command-moves button, .ta-custom-command-row-actions button {
     display: grid;
     place-items: center;
     width: 28px;
     height: 28px;
     color: var(--text-muted);
 }
-.ta-command-moves span { display: flex; }
+.ta-command-moves span, .ta-custom-command-row-actions span { display: flex; }
 .ta-command-moves button:disabled { opacity: .3; }
 .ta-settings :is(button, a, input):focus-visible {
     outline: 2px solid var(--interactive-accent);
@@ -306,9 +349,131 @@
 }
 @media (pointer: coarse) {
     .ta-command-setting { min-height: 46px; gap: 4px; }
-    .ta-command-moves button, .ta-settings .ta-settings-back { min-height: 44px; }
+    .ta-command-moves button, .ta-settings .ta-settings-back, .ta-custom-command-row-actions button { min-height: 44px; }
     .ta-command-moves button { width: 40px; }
     .ta-command-setting-grip { width: 32px; }
+    .ta-settings-support-links a { min-height: 44px; }
+}
+
+.ta-custom-command-form {
+    display: grid;
+    gap: 12px;
+}
+.ta-custom-command-form h2, .ta-custom-command-form p { margin: 0; }
+.ta-custom-command-form label, .ta-custom-command-text-field {
+    display: grid;
+    gap: 6px;
+}
+.ta-custom-command-form :is(input, textarea) { width: 100%; }
+.ta-custom-command-form textarea { resize: vertical; }
+.ta-custom-command-form p { color: var(--text-muted); }
+.ta-custom-command-intro { font-size: var(--font-ui-small); line-height: 1.5; }
+.ta-custom-command-delete-prompt { overflow-wrap: anywhere; }
+.ta-custom-command-text-field, .ta-custom-command-text-tools { min-inline-size: 0; }
+.ta-custom-command-text-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+}
+.ta-custom-command-text-tools > label,
+.ta-custom-command-character-shortcuts { flex: none; }
+.ta-custom-command-character-shortcuts {
+    display: flex;
+    gap: 4px;
+}
+.ta-custom-command-text-tools button { height: auto; white-space: normal; cursor: pointer; }
+.ta-custom-command-character-shortcuts button { white-space: nowrap; }
+.ta-custom-command-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+
+.modal.ta-custom-command-dialog {
+    --ta-custom-command-dialog-padding: clamp(16px, 4vw, 22px);
+    --dialog-width: max(464px, calc(var(--ta-custom-command-toolbar-width, 0px) + 2 * var(--ta-custom-command-dialog-padding) + 2 * var(--modal-border-width, 1px)));
+    --dialog-max-width: calc(100vw - 24px);
+    padding: var(--ta-custom-command-dialog-padding);
+    color: var(--text-normal);
+}
+.ta-custom-command-dialog .ta-custom-command-form { gap: 15px; }
+.ta-custom-command-header {
+    display: grid;
+    gap: 5px;
+    padding-inline-end: 24px;
+}
+.ta-custom-command-header h2 {
+    font-size: var(--font-ui-large, 20px);
+    font-weight: 650;
+    line-height: 1.3;
+}
+.ta-custom-command-dialog label {
+    font-size: var(--font-ui-small, 13px);
+    font-weight: 600;
+}
+.ta-custom-command-dialog :is(input[type="text"], textarea) {
+    box-sizing: border-box;
+    min-height: 34px;
+    padding: 7px 9px;
+    background: var(--ta-surface);
+    border: 1px solid var(--ta-line);
+    border-radius: var(--ta-control-radius);
+    box-shadow: none;
+    font-size: var(--font-ui-medium, 14px);
+    font-weight: 400;
+    line-height: 1.45;
+}
+.ta-custom-command-dialog textarea { min-height: 104px; }
+.ta-custom-command-dialog :is(input[type="text"], textarea):focus {
+    border-color: var(--interactive-accent);
+    outline: 1px solid var(--interactive-accent);
+    outline-offset: 0;
+    box-shadow: none;
+}
+.ta-custom-command-dialog .ta-custom-command-text-tools button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 25px;
+    padding: 2px 8px;
+    color: var(--text-muted);
+    background: transparent;
+    border: 1px solid var(--ta-line);
+    border-radius: var(--ta-control-radius);
+    box-shadow: none;
+    font-size: var(--font-ui-smaller, 12px);
+    line-height: 1.35;
+}
+.ta-custom-command-dialog .ta-custom-command-text-tools > [hidden] { display: none; }
+.ta-custom-command-dialog .ta-custom-command-text-tools button > span {
+    display: inline-flex;
+    flex: none;
+    --icon-size: 12px;
+}
+.ta-custom-command-dialog .ta-custom-command-text-tools button:is(:not(:disabled):hover, [aria-expanded="true"]) {
+    color: var(--text-normal);
+    background: var(--ta-inset);
+}
+.ta-custom-command-character-status {
+    color: var(--text-muted);
+    font-size: var(--font-ui-smaller, 12px);
+    line-height: 1.4;
+}
+.ta-custom-command-dialog .ta-custom-command-actions {
+    padding-block-start: 12px;
+}
+.ta-custom-command-dialog .ta-custom-command-actions button {
+    min-height: 32px;
+    padding-inline: 12px;
+    border-radius: var(--ta-control-radius);
+}
+.ta-custom-command-dialog .ta-custom-command-actions button:not(.mod-cta) {
+    background: transparent;
+    box-shadow: none;
+}
+.ta-custom-command-dialog .ta-custom-command-actions button:not(.mod-cta):not(:disabled):hover {
+    background: var(--ta-inset);
+}
+@media (pointer: coarse) {
+    .ta-custom-command-dialog .ta-custom-command-text-tools button,
+    .ta-custom-command-dialog .ta-custom-command-actions button { min-height: 44px; }
 }
 
 /* All editor popovers share the same surface and control states. */

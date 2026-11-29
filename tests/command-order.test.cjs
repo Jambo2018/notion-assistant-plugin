@@ -24,6 +24,7 @@ function load(file) {
     return module.exports;
 }
 const { normalizeCommandOrder } = load('src/command-order');
+const { normalizeCustomCommands } = load('src/custom-command');
 const { HEADING_MENU } = load('src/constants');
 const { searchCommands } = load('src/editor/search');
 
@@ -95,4 +96,24 @@ test('stale IDs and duplicates are removed and missing commands remain searchabl
     assert.deepEqual(settings.cmdsSorting, visible);
     assert(!settings.disabledCmdsSorting.includes('insert-text'));
     assert(search(settings, 'quote').includes('insert-quote-callout'));
+});
+
+test('saved snippets add only valid command IDs and preserve whitespace and identity', () => {
+    const custom = normalizeCustomCommands([
+        { id: 'custom:inline', name: '  Text note  ', text: '\u200c\u3000\u3000\n   ' },
+        { id: 'custom:inline', name: 'Duplicate ID', text: 'duplicate' },
+        { id: 'custom:only-spaces', name: 'Spaces', text: '　 ' },
+        { id: 'insert-text', name: 'Invalid ID', text: 'reject' },
+        { id: 'custom:empty', name: 'Invalid content', text: '' },
+        null,
+    ]);
+    assert.deepEqual(custom, [
+        { id: 'custom:inline', name: 'Text note', text: '\u200c\u3000\u3000\n   ' },
+        { id: 'custom:only-spaces', name: 'Spaces', text: '　 ' },
+    ]);
+    const hidden = normalizeCommandOrder({ commandOrder: ['custom:inline', 'custom:removed', 'insert-text'], cmdsSorting: visible }, custom);
+    assert.equal(hidden.commandOrder[0], 'custom:inline');
+    assert(!hidden.commandOrder.includes('custom:removed'));
+    assert(!searchCommands(hidden.commandOrder, hidden.cmdsSorting, '', custom).includes('custom:inline'));
+    assert.deepEqual(searchCommands(hidden.commandOrder, hidden.cmdsSorting, 'textnote', custom), ['custom:inline']);
 });

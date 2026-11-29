@@ -18,6 +18,7 @@ function element(tag, options = {}) {
     const el = document.createElement(tag);
     if (options.cls) el.className = options.cls;
     if (options.text) el.textContent = options.text;
+    if (options.href) el.setAttribute('href', options.href);
     for (const [name, value] of Object.entries(options.attr ?? {})) el.setAttribute(name, value);
     return el;
 }
@@ -28,11 +29,34 @@ HTMLElement.prototype.empty = function() { this.replaceChildren(); };
 const infoEffect = StateEffect.define();
 const editorInfoField = StateField.define({ create: () => ({ file: { path: 'original.md' }, editor: {} }), update: (value, tr) => tr.effects.find(e => e.is(infoEffect))?.value ?? value });
 const editorLivePreviewField = StateField.define({ create: () => true, update: v => v });
-const notices = [], modals = [], requests = [];
+const notices = [], modals = [], menus = [], requests = [];
 class Modal {
-    constructor() { this.contentEl = document.createElement('div'); }
+    constructor() {
+        this.modalEl = document.createElement('div');
+        this.contentEl = this.modalEl.createDiv();
+    }
     open() { modals.push(this); this.onOpen(); }
     close() { this.onClose(); }
+}
+class Menu {
+    constructor() { this.items = []; }
+    setNoIcon() {}
+    addItem(configure) {
+        const hide = () => this.hide();
+        const item = {
+            setTitle(title) { this.title = title; return this; },
+            onClick(run) { this.run = () => { run(); hide(); }; return this; },
+        };
+        this.items.push(item);
+        configure(item);
+    }
+    onHide(handle) { this.handleHide = handle; }
+    showAtPosition() { this.visible = true; menus.push(this); }
+    hide() {
+        if (!this.visible) return;
+        this.visible = false;
+        this.handleHide();
+    }
 }
 class ToggleComponent {
     constructor(el) { this.toggleEl = el.createEl('input', { attr: { type: 'checkbox' } }); }
@@ -60,7 +84,7 @@ class Setting {
 class PluginSettingTab {
     constructor(app) { this.app = app; this.containerEl = element('div'); }
 }
-const obsidian = { Plugin: class {}, getLanguage: () => 'zh', editorInfoField, editorViewField: editorInfoField, editorLivePreviewField, Modal, Setting, ToggleComponent, PluginSettingTab, Notice: class { constructor(text) { notices.push(text); } }, setIcon() {}, request: () => new Promise(resolve => requests.push(resolve)) };
+const obsidian = { Plugin: class {}, Platform: { isMobile: false }, getLanguage: () => 'zh', editorInfoField, editorViewField: editorInfoField, editorLivePreviewField, Menu, Modal, Setting, ToggleComponent, PluginSettingTab, Notice: class { constructor(text) { notices.push(text); } }, setIcon() {}, request: () => new Promise(resolve => requests.push(resolve)) };
 const cache = new Map();
 function load(file) {
     const full = path.resolve(__dirname, '..', file.endsWith('.ts') ? file : file + '.ts');
@@ -77,7 +101,7 @@ const { validLink } = load('src/components/link-input-modal');
 const controllers = [];
 function editor(doc = '') {
     const mode = new Compartment(), instances = new Set();
-    const settings = { nonEmptyLineDisabled: false, disableSelectionMenu: false, ...normalizeCommandOrder({}) };
+    const settings = { nonEmptyLineDisabled: false, disableSelectionMenu: false, customCommands: [], ...normalizeCommandOrder({}) };
     const plugin = createEditorExtension({}, () => settings, instances);
     const view = new EditorView({ parent: document.body, state: EditorState.create({ doc, extensions: [EditorState.allowMultipleSelections.of(true), history(), editorInfoField, mode.of(editorLivePreviewField), Prec.high(keymap.of(defaultKeymap)), plugin] }) });
     view.coordsAtPos = () => new dom.window.DOMRect(20, 20, 1, 16);
@@ -124,13 +148,21 @@ test('rapid preference edits refresh immediately and save in order after a faile
 });
 
 test('preferences apply immediately and the command manager preserves global order across searches and navigation', async (ctx) => {
-    const settings = { nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false, ...normalizeCommandOrder({}) };
+    const settings = { nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false, customCommands: [], ...normalizeCommandOrder({}) };
     const order = [...settings.commandOrder];
     let saves = 0;
     const tab = new ExampleSettingTab({}, { settings, async saveSettings() { saves++; } });
     const page = document.body.appendChild(tab.containerEl);
     ctx.after(() => { tab.hide(); page.remove(); });
     tab.display();
+    const support = page.querySelector('.ta-settings-support');
+    assert.equal(support.querySelector('h3').textContent, '一起改进');
+    assert.equal(support.querySelector('p'), null);
+    const [feedback, star] = support.querySelectorAll('a');
+    assert.match(feedback.textContent, /建议与反馈/);
+    assert.match(star.textContent, /在 GitHub 点 Star/);
+    assert.equal(star.getAttribute('href'), 'https://github.com/Jambo2018/notion-assistant-plugin');
+    assert.equal(feedback.getAttribute('href'), star.getAttribute('href') + '/issues');
     const switches = page.querySelectorAll('input[type=checkbox]');
     assert.deepEqual([...switches].map(s => s.checked), [false, true, true]);
     for (const control of switches) control.click();
@@ -187,6 +219,237 @@ test('preferences apply immediately and the command manager preserves global ord
     page.querySelector('.ta-settings-back').click();
     tab.hide();
     assert.equal(saves, savedBeforeNavigation);
+});
+
+test('the command manager persists custom commands and reuses their ordering and visibility', async ctx => {
+    const Plugin = load('main').default;
+    const plugin = new Plugin();
+    const legacy = normalizeCommandOrder({});
+    let persisted = legacy;
+    let failWrite = false;
+    plugin.loadData = async () => persisted;
+    plugin.saveData = async snapshot => {
+        if (failWrite) throw new Error('write failed');
+        persisted = JSON.parse(JSON.stringify(snapshot));
+    };
+    await plugin.loadSettings();
+    assert.deepEqual(plugin.settings.commandOrder, legacy.commandOrder);
+    const tab = new ExampleSettingTab({}, plugin);
+    const page = document.body.appendChild(tab.containerEl);
+    ctx.after(() => { tab.hide(); page.remove(); });
+    tab.display();
+    page.querySelector('.ta-settings-manage').click();
+    const add = () => page.querySelector('.ta-add-custom-command').click();
+    const modalButton = label => [...modals.at(-1).contentEl.querySelectorAll('button')].find(button => button.textContent === label);
+    const openEdit = id => page.querySelector(`[data-cmd="${id}"] .ta-edit-custom-command`).click();
+    const deleteButton = id => page.querySelector(`[data-cmd="${id}"] .ta-delete-custom-command`);
+    const afterWrite = () => new Promise(resolve => setImmediate(resolve));
+    const snippet = '\u200c\u3000\u3000';
+    add();
+    const form = modals.at(-1).contentEl;
+    assert.match(form.querySelector('.ta-custom-command-intro').textContent, /在笔记中输入 \/ 并搜索该名称/);
+    const shortcuts = form.querySelector('.ta-custom-command-character-shortcuts');
+    const insertIndent = () => modalButton('段落缩进').click();
+    const textLabel = shortcuts.previousElementSibling;
+    assert.equal(textLabel.textContent, '插入文本');
+    const snippetInput = form.querySelector('textarea');
+    assert.equal(textLabel.htmlFor, snippetInput.id);
+    const characterStatus = form.querySelector('.ta-custom-command-character-status');
+    assert.equal(snippetInput.nextElementSibling, characterStatus);
+    assert(characterStatus.hidden);
+    insertIndent();
+    assert.equal(form.querySelector('input').value, '段落缩进');
+    assert.equal(form.querySelector('textarea').value, snippet);
+    assert(!characterStatus.hidden);
+    assert.equal(characterStatus.textContent, '文本包含：缩进字符（两格）');
+    insertIndent();
+    assert.equal(form.querySelector('textarea').value, snippet);
+    form.querySelector('input').value = '保留原名称';
+    snippetInput.value = '甲说明乙';
+    snippetInput.setSelectionRange(1, 3);
+    insertIndent();
+    assert.equal(snippetInput.value, '甲' + snippet + '乙');
+    assert.equal(form.querySelector('input').value, '保留原名称');
+    snippetInput.select();
+    insertIndent();
+    form.querySelector('input').value = '  段落缩进  ';
+    failWrite = true;
+    modalButton('保存').click();
+    await afterWrite();
+    assert.match(form.textContent, /保存失败/);
+    assert.equal(form.querySelector('textarea').value, snippet);
+    assert.deepEqual(plugin.settings.customCommands, []);
+    failWrite = false;
+    modalButton('保存').click();
+    await afterWrite();
+    const [command] = persisted.customCommands;
+    assert.deepEqual(command, { id: command.id, name: '段落缩进', text: snippet });
+    assert.deepEqual(persisted.commandOrder, [...legacy.commandOrder, command.id]);
+    assert(!persisted.cmdsSorting.includes(command.id));
+
+    const list = page.querySelector('[role=list]');
+    assert.equal(deleteButton('insert-text'), null);
+    const row = list.lastElementChild;
+    const search = page.querySelector('input[type=search]');
+    const filter = query => { search.value = query; search.dispatchEvent(new dom.window.Event('input')); };
+    filter('缩进');
+    assert.equal(row.hidden, false);
+    assert.equal(row.querySelector('.ta-command-moves button').disabled, true);
+    row.querySelector('input').click();
+    await afterWrite();
+    assert(persisted.cmdsSorting.includes(command.id));
+    filter('');
+    row.querySelector('.ta-command-moves button').click();
+    await afterWrite();
+    assert.equal(persisted.commandOrder.at(-2), command.id);
+
+    openEdit(command.id);
+    modals.at(-1).contentEl.querySelector('input').value = '自定义缩进';
+    modalButton('保存').click();
+    await afterWrite();
+    await plugin.loadSettings();
+    assert.deepEqual(plugin.settings.customCommands, [{ ...command, name: '自定义缩进' }]);
+    assert.equal(plugin.settings.commandOrder.at(-2), command.id);
+    assert(plugin.settings.cmdsSorting.includes(command.id));
+
+    openEdit(command.id);
+    assert.equal(modalButton('删除'), undefined);
+    modalButton('取消').click();
+    assert.equal(deleteButton(command.id).getAttribute('aria-label'), '删除自定义缩进');
+    deleteButton(command.id).click();
+    assert.match(modals.at(-1).contentEl.textContent, /删除「自定义缩进」/);
+    modalButton('取消').click();
+    assert.equal(persisted.customCommands.length, 1);
+    deleteButton(command.id).click();
+    modalButton('删除').click();
+    await afterWrite();
+    assert.deepEqual(persisted.customCommands, []);
+    assert(!persisted.commandOrder.includes(command.id));
+    assert(!persisted.cmdsSorting.includes(command.id));
+    assert.equal(page.querySelector(`[data-cmd="${command.id}"]`), null);
+});
+
+test('special character presets switch layouts and preserve literal text', async ctx => {
+    const { CustomCommandModal } = load('src/components/custom-command-modal');
+    let resizeToolbar;
+    let observerDisconnected = false;
+    dom.window.ResizeObserver = class {
+        constructor(update) { this.update = update; }
+        observe(toolbar) {
+            toolbar.querySelector('label').getBoundingClientRect = () => new dom.window.DOMRect(0, 0, 50, 25);
+            toolbar.querySelector('.ta-custom-command-character-shortcuts').getBoundingClientRect = () => new dom.window.DOMRect(0, 0, 300, 25);
+            resizeToolbar = width => {
+                Object.defineProperty(toolbar, 'clientWidth', { configurable: true, value: width });
+                this.update();
+            };
+        }
+        disconnect() { observerDisconnected = true; }
+    };
+    let draft;
+    const modal = new CustomCommandModal({}, undefined, async value => { draft = value; }, () => {});
+    const parent = document.body.appendChild(modal.modalEl);
+    ctx.after(() => {
+        delete dom.window.ResizeObserver;
+        parent.remove();
+    });
+    modal.open();
+    const form = modal.contentEl;
+    const name = form.querySelector('input');
+    const snippet = form.querySelector('textarea');
+    const button = form.querySelector('[aria-haspopup=menu]');
+    const shortcuts = form.querySelector('.ta-custom-command-character-shortcuts');
+    const inlineButtons = [...shortcuts.querySelectorAll('button')];
+    const status = form.querySelector('.ta-custom-command-character-status');
+    const presets = [
+        ['缩进字符（两格）', '\u200c\u3000\u3000'],
+        ['全角空格', '\u3000'],
+        ['制表符（Tab）', '\t'],
+        ['不换行空格', '\u00a0'],
+    ];
+    assert(!shortcuts.hidden);
+    assert(button.hidden);
+    assert.deepEqual(inlineButtons.map(option => option.textContent), ['段落缩进', '全角空格', 'Tab', '不换行空格']);
+    assert.deepEqual(inlineButtons.map(option => option.title), presets.map(([label]) => label));
+
+    resizeToolbar(300);
+    assert(shortcuts.hidden);
+    assert(!button.hidden);
+    button.click();
+    assert.deepEqual(menus.at(-1).items.map(item => item.title), presets.map(([label]) => label));
+    assert.equal(button.getAttribute('aria-expanded'), 'true');
+    button.click();
+    assert.equal(button.getAttribute('aria-expanded'), 'false');
+    assert.equal(snippet.value, '');
+
+    const insertFromMenu = label => {
+        button.click();
+        menus.at(-1).items.find(item => item.title === label).run();
+    };
+    for (const [label, value] of presets.slice(1)) {
+        snippet.value = '甲替换乙';
+        snippet.setSelectionRange(1, 3);
+        insertFromMenu(label);
+        assert.equal(snippet.value, '甲' + value + '乙');
+        assert.equal(snippet.selectionStart, 1 + value.length);
+        assert.equal(snippet.selectionEnd, snippet.selectionStart);
+        assert.equal(document.activeElement, snippet);
+        assert.equal(name.value, '');
+        assert.equal(button.getAttribute('aria-expanded'), 'false');
+        assert.equal(status.textContent, '文本包含：' + label);
+    }
+    button.click();
+    resizeToolbar(480);
+    assert(button.hidden);
+    assert(!shortcuts.hidden);
+    assert.equal(button.getAttribute('aria-expanded'), 'false');
+    assert(!menus.at(-1).visible);
+    snippet.value = '甲替换乙';
+    snippet.setSelectionRange(1, 3);
+    inlineButtons[2].click();
+    assert.equal(snippet.value, '甲\t乙');
+    assert.equal(document.activeElement, snippet);
+
+    snippet.value = presets.map(([, value]) => value).join('');
+    snippet.dispatchEvent(new dom.window.Event('input'));
+    assert.equal(status.textContent, '文本包含：' + presets.map(([label]) => label).join(' · '));
+    snippet.value = '  \n';
+    snippet.dispatchEvent(new dom.window.Event('input'));
+    assert(status.hidden);
+    snippet.value = '\t\u00a0  \n';
+    name.value = '难输入字符';
+    [...form.querySelectorAll('button')].find(control => control.textContent === '保存').click();
+    await Promise.resolve();
+    assert.deepEqual(draft, { name: '难输入字符', text: '\t\u00a0  \n' });
+    assert(observerDisconnected);
+});
+
+test('custom slash commands preserve literal whitespace, adjacent text and undo history', () => {
+    for (const [prefix, snippet, suffix, inserted] of [
+        ['', '\u200c\u3000\u3000', '', '\u200c\u3000\u3000'],
+        ['保留原文', '  第一行  \n\t第二行\n\u3000\u3000\n', '\n\n下文', '  第一行  \n\t第二行\n\u3000\u3000\n'],
+        ['  ', '甲\r\n  乙', '', '甲\n  乙'],
+    ]) {
+        const { view, controller, settings } = editor(prefix + suffix);
+        const command = { id: 'custom:indent', name: '段落缩进', text: snippet };
+        settings.customCommands = [command];
+        Object.assign(settings, normalizeCommandOrder(settings, settings.customCommands));
+        select(view, prefix.length, prefix.length);
+        type(view, '/');
+        assert(!controller.commands.menu.textContent.includes(command.name));
+        type(view, '缩进');
+        const [row] = controller.commands.menu.querySelectorAll('.ta-command-row');
+        assert.equal(row.getAttribute('aria-label'), '在光标处插入段落缩进');
+        assert.equal(row.dataset.action, 'insert');
+        const before = view.state.selection.main.head;
+        assert(press(view, 'Enter').defaultPrevented);
+        assert.equal(text(view), prefix + inserted + suffix);
+        assert.equal(view.state.selection.main.head, prefix.length + inserted.length);
+        assert(undo(view));
+        assert.equal(text(view), prefix + '/缩进' + suffix);
+        assert.equal(view.state.selection.main.head, before);
+        assert(redo(view));
+        assert.equal(text(view), prefix + inserted + suffix);
+    }
 });
 
 test('typing focus, no-results recovery, IME Enter, explicit range and Escape do not swallow input', () => {
