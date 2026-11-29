@@ -397,10 +397,10 @@ function parseReplacement(text: string, from: number, to: number, insert: string
     return { updated, syntax: markdown.parse(updated, fragments) };
 }
 
-function slashBlockFits(text: string, change: Pick<Edit, 'from' | 'to' | 'insert'>, start: number, end: number, container: SyntaxNode, retainedItem?: Pick<SyntaxNode, 'from' | 'to'>) {
+function slashBlockFits(text: string, change: BlockChange, start: number, end: number, container: SyntaxNode, retained?: Pick<SyntaxNode, 'name' | 'from' | 'to'>) {
     const { updated, syntax } = parseReplacement(text, change.from, change.to, change.insert);
-    if (retainedItem && !ancestors(updated, retainedItem.from + 1, syntax).some(node =>
-        node.name === 'ListItem' && node.from === retainedItem.from && node.to === retainedItem.to)) return false;
+    if (retained && !ancestors(updated, retained.from + 1, syntax).some(node =>
+        node.name === retained.name && node.from === retained.from && node.to === retained.to)) return false;
     const line = lineRange(updated, start);
     return ancestors(updated, start + 1, syntax).some(node => {
         if (node.from < line.from || node.from > start || updated.slice(node.from, start).trim() || node.to > end || /^(BulletList|OrderedList)$/.test(node.name)) return false;
@@ -469,6 +469,50 @@ export function slashTextEdit(text: string, trigger: Trigger, insert: string): E
     return { from: trigger.from, to: trigger.to, insert, anchor: cursor, head: cursor };
 }
 
+interface BlockInsertPlan {
+    from: number;
+    to: number;
+    container: SyntaxNode;
+    indent: string;
+    item?: SyntaxNode;
+    retained?: Pick<SyntaxNode, 'name' | 'from' | 'to'>;
+    tail: string;
+    before: string;
+    allowBlankBefore: boolean;
+}
+
+export interface BlockInsertTarget extends BlockInsertPlan {
+    retained?: SyntaxNode;
+}
+
+/** Resolve the entire hovered paragraph, quote, or list item, including its children. */
+export function blockInsertTarget(text: string, position: number): BlockInsertTarget | null {
+    const line = lineRange(text, position);
+    const start = line.from + /^[ \t]*/.exec(line.text)![0].length;
+    const probe = Math.min(line.to, start + 1);
+    const syntax = tree(text);
+    if (protectedAt(text, probe, false, syntax) || /^(?:\$\$|%%)/.test(text.slice(start, line.to))) return null;
+    const nodes = ancestors(text, probe, syntax);
+    if (!line.text.trim()) {
+        // Blank lines inside a list, quote, table or other block belong to its structure.
+        if (line.text || nodes.some(node => node.type.is('Block') && node.name !== 'Document')) return null;
+        return { from: line.from, to: line.to, container: syntax.topNode, indent: '', tail: '', before: '', allowBlankBefore: true };
+    }
+    if (nodes.some(node => node.name === 'Table')) return null;
+    const quote = [...nodes].reverse().find(node => node.name === 'Blockquote');
+    const item = quote ? undefined : nodes.find(node => node.name === 'ListItem');
+    const block = quote ?? item ?? nodes.find(node => convertibleNode.test(node.name));
+    if (!block) return null;
+    const container = blockContainer(block);
+    if (!container || !/^(Document|ListItem)$/.test(container.name)) return null;
+    const indent = text.slice(lineRange(text, block.from).from, block.from);
+    if (/[^ \t]/.test(indent)) return null;
+    const end = lineRange(text, block.to - 1).to;
+    // A source construct beginning outside the parser's block can swallow the insertion.
+    if (protectedAt(text, end, false, syntax) || /^\s*\$\$/.test(lineRange(text, end).text)) return null;
+    return { from: end, to: end, container, indent, item, retained: block, tail: '', before: '\n', allowBlankBefore: true };
+}
+
 export function slashEdit(text: string, trigger: Trigger, command: string, template: string, action: SlashAction = 'insert', cursorOffset = template.length): Edit | null {
     const line = activeSlashLine(text, trigger);
     if (!line) return null;
@@ -492,15 +536,21 @@ export function slashEdit(text: string, trigger: Trigger, command: string, templ
     }
     if (item && !hasContent && item.to !== line.to) return null;
     if (!item && hasContent && block.to !== line.to) return null;
-    const marker = listMarker(template);
-    if (!preservesFollowingNumbers(text, item, marker)) return null;
     const before = hasContent ? '\n' : '';
     // Keep a list item's continuation and children before a new sibling block.
     const from = hasContent ? trigger.from : line.from;
     const afterItem = item && hasContent && item.to > line.to ? item : undefined;
     const to = afterItem ? lineRange(text, afterItem.to - 1).to : trigger.to;
-    const itemTail = text.slice(trigger.to, to);
-    const retainedItem = afterItem && { from: afterItem.from, to: afterItem.to - (trigger.to - trigger.from) };
+    const tail = text.slice(trigger.to, to);
+    const retained = afterItem && { name: afterItem.name, from: afterItem.from, to: afterItem.to - (trigger.to - trigger.from) };
+    return planBlockInsert(text, { from, to, container, indent, item, retained, tail, before,
+        allowBlankBefore: hasContent || block.from < line.from }, command, template, cursorOffset);
+}
+
+export function planBlockInsert(text: string, plan: BlockInsertPlan, command: string, template: string, cursorOffset: number): Edit | null {
+    const { from, to, container, indent, item, retained, tail, before, allowBlankBefore } = plan;
+    const marker = listMarker(template);
+    if (!preservesFollowingNumbers(text, item, marker)) return null;
     const nextHasContent = to < text.length && !!lineRange(text, to + 1).text.trim();
     const after = nextHasContent && !template.endsWith('\n') ? '\n' : '';
     const indentLines = (value: string) => value.replace(/\n(?=[\s\S])/g, '\n' + indent);
@@ -511,18 +561,118 @@ export function slashEdit(text: string, trigger: Trigger, command: string, templ
     // An empty list item or quote can acquire a continuation once the user types.
     const filledProbe = nextHasContent && (marker || template.startsWith('> ')) ? probe + 'text' : undefined;
     const offset = cursorOffset + indent.length * (template.slice(0, Math.min(cursorOffset, template.length - 1)).split('\n').length - 1);
-    const plan = (preceding: string, following: string): Edit | null => {
-        const prefix = itemTail + preceding + indent;
+    const tryInsert = (preceding: string, following: string): Edit | null => {
+        const prefix = tail + preceding + indent;
         const start = from + prefix.length;
-        const fits = (body: string) => slashBlockFits(text, { from, to, insert: prefix + body + following }, start, start + body.length, container, retainedItem);
+        const fits = (body: string) => slashBlockFits(text, { from, to, insert: prefix + body + following }, start, start + body.length, container, retained);
         if (!fits(probe) || (filledProbe && !fits(filledProbe))) return null;
         const cursor = start + offset;
         return { from, to, insert: prefix + indentedTemplate + following, anchor: cursor, head: cursor };
     };
-    const compact = plan(before, '') ?? (after ? plan(before, after) : null);
-    if (compact || (!hasContent && block.from >= line.from)) return compact;
+    const compact = tryInsert(before, '') ?? (after ? tryInsert(before, after) : null);
+    if (compact || !allowBlankBefore) return compact;
     const separated = before + '\n';
-    return plan(separated, '') ?? (after ? plan(separated, after) : null);
+    return tryInsert(separated, '') ?? (after ? tryInsert(separated, after) : null);
+}
+
+export type DropSide = 'before' | 'after';
+
+/** A drop reorders siblings. For an outer block, a nested destination represents its whole container. */
+export function blockDropTarget(source: SyntaxNode, hovered: SyntaxNode): SyntaxNode | null {
+    const parent = source.parent;
+    if (!parent) return null;
+    for (let target: SyntaxNode | null = hovered; target; target = target.parent) {
+        if (sameNode(target, source)) return null;
+        if (target.parent && sameNode(target.parent, parent)) return target.type.is('Block') ? target : null;
+    }
+    return null;
+}
+
+function blockMoveMatches(text: string, updated: string, originalParent: SyntaxNode, root: SyntaxNode,
+    expected: readonly { node: SyntaxNode; raw: string }[]) {
+    const path: SyntaxNode[] = [];
+    for (let node: SyntaxNode | null = originalParent; node; node = node.parent) path.unshift(node);
+    let parsed: SyntaxNode | null = root;
+    const unchanged = (previous: { node: SyntaxNode; raw: string }, next: SyntaxNode) =>
+        previous.raw === updated.slice(next.from, next.to) && previous.node.toString() === next.toString();
+
+    for (let depth = 0; depth < path.length; depth++) {
+        if (parsed?.name !== path[depth].name) return false;
+        const nextParent = path[depth + 1];
+        let nextChild: SyntaxNode | null = parsed.firstChild;
+        parsed = null;
+        if (!nextParent) {
+            for (const previous of expected) {
+                if (!nextChild || !unchanged(previous, nextChild)) return false;
+                nextChild = nextChild.nextSibling;
+            }
+            return !nextChild;
+        }
+        for (let prior = path[depth].firstChild; prior; prior = prior.nextSibling) {
+            if (!nextChild) return false;
+            if (sameNode(prior, nextParent)) parsed = nextChild;
+            else if (!unchanged({ node: prior, raw: text.slice(prior.from, prior.to) }, nextChild)) return false;
+            nextChild = nextChild.nextSibling;
+        }
+        if (nextChild) return false;
+    }
+    return false;
+}
+
+/** Reorder line slices, then require the parsed Markdown to differ only by that sibling order. */
+export function moveBlockEdit(text: string, source: SyntaxNode, target: SyntaxNode, side: DropSide): Edit | null {
+    const parent = source.parent;
+    if (!parent || !target.parent || !sameNode(parent, target.parent) || sameNode(source, target)) return null;
+    const siblings: SyntaxNode[] = [];
+    for (let node = parent.firstChild; node; node = node.nextSibling) siblings.push(node);
+    const sourceIndex = siblings.findIndex(node => sameNode(node, source));
+    const targetIndex = siblings.findIndex(node => sameNode(node, target));
+    if (sourceIndex < 0 || targetIndex < 0) return null;
+    const destination = targetIndex + Number(side === 'after') - Number(sourceIndex < targetIndex);
+    if (sourceIndex === destination) return null;
+
+    const first = Math.min(sourceIndex, destination), last = Math.max(sourceIndex, destination);
+    const slots = siblings.slice(first, last + 1).map(node => ({
+        node, from: lineRange(text, node.from).from, to: lineRange(text, node.to - 1).to,
+    }));
+    if (slots.some(({ node, from, to }, i) => !node.type.is('Block') || /[^ \t]/.test(text.slice(from, node.from))
+        || (i + 1 < slots.length && to >= slots[i + 1].from))) return null;
+
+    const reordered = [...slots];
+    const [moved] = reordered.splice(sourceIndex - first, 1);
+    reordered.splice(destination - first, 0, moved);
+    const parts = reordered.map(({ node, from, to }, index) => {
+        const mark = parent.name === 'OrderedList' ? node.firstChild : null;
+        const slotMark = mark ? slots[index].node.firstChild : null;
+        const marker = slotMark && text.slice(slotMark.from, slotMark.to);
+        const replaceMark = (value: string, offset: number) => mark && marker
+            ? value.slice(0, mark.from - offset) + marker + value.slice(mark.to - offset) : value;
+        return { node, raw: replaceMark(text.slice(node.from, node.to), node.from),
+            lineText: replaceMark(text.slice(from, to), from), leading: node.from - from };
+    });
+    const expected = siblings.map(node => ({ node, raw: text.slice(node.from, node.to) }));
+    expected.splice(first, parts.length, ...parts);
+    const from = slots[0].from, to = slots[slots.length - 1].to;
+    const syntax = tree(text);
+
+    const render = (separate: boolean): Edit | null => {
+        let insert = separate && from > 0 && !text.slice(0, from).endsWith('\n\n') ? '\n' : '';
+        let cursor = from;
+        for (let i = 0; i < parts.length; i++) {
+            if (i === destination - first) cursor = from + insert.length + parts[i].leading;
+            insert += parts[i].lineText;
+            if (i + 1 < parts.length) {
+                const gap = text.slice(slots[i].to, slots[i + 1].from);
+                insert += separate && gap === '\n' ? '\n\n' : gap;
+            }
+        }
+        if (separate && to < text.length && !text.startsWith('\n\n', to)) insert += '\n';
+        const result = parseReplacement(text, from, to, insert, syntax);
+        if (/^---\r?\n/.test(text) !== /^---\r?\n/.test(result.updated)) return null;
+        return blockMoveMatches(text, result.updated, parent, result.syntax.topNode, expected)
+            ? { from, to, insert, anchor: cursor, head: cursor } : null;
+    };
+    return render(false) ?? (listNode.test(parent.name) ? null : render(true));
 }
 
 export type Format = 'bold' | 'italic' | 'strike' | 'code' | 'highlight' | 'underline' | 'math';

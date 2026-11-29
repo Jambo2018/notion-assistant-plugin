@@ -476,6 +476,107 @@
     .ta-custom-command-dialog .ta-custom-command-actions button { min-height: 44px; }
 }
 
+/* Reserve the controls' space before hover so the page does not shift. */
+.markdown-source-view.mod-cm6 .ta-editor-block-gutter .cm-sizer {
+    padding-inline-start: 22px;
+}
+.ta-block-controls {
+    position: fixed;
+    z-index: calc(var(--layer-popover, 100) - 1);
+    display: flex;
+    gap: 2px;
+}
+.ta-block-controls.is-compact { gap: 0; }
+.ta-block-controls[hidden], .ta-block-controls button[hidden] { display: none; }
+.ta-block-controls button {
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    color: var(--text-muted);
+    background: var(--ta-surface);
+    border: 1px solid var(--ta-line);
+    border-radius: var(--ta-control-radius);
+    box-shadow: none;
+}
+.ta-block-controls.is-compact button { width: 14px; }
+.ta-block-insert-handle {
+    cursor: pointer;
+}
+.ta-block-controls button:is(:hover, [aria-expanded="true"]) {
+    color: var(--text-normal);
+    background: var(--background-modifier-hover);
+}
+.ta-block-insert-handle > span, .ta-block-grip-icon { display: inline-flex; --icon-size: 16px; }
+.ta-block-controls.is-compact :is(.ta-block-insert-handle > span, .ta-block-grip-icon) { --icon-size: 12px; }
+.ta-block-grip {
+    /* Obsidian creates a separate tooltip for aria-label, which can outlive the grip during a drag. */
+    --no-tooltip: true;
+    position: relative;
+    cursor: grab;
+    touch-action: none;
+}
+.ta-block-grip-tooltip {
+    position: absolute;
+    inset-block-end: calc(100% + 6px);
+    left: 0;
+    padding: 4px 8px;
+    border-radius: var(--radius-s, 4px);
+    background: var(--background-modifier-message, rgb(0 0 0 / 90%));
+    color: #fafafa;
+    font-size: var(--font-ui-smaller, 12px);
+    line-height: 1.3;
+    white-space: nowrap;
+    pointer-events: none;
+    visibility: hidden;
+}
+.ta-block-grip:not(.is-pressed):is(:hover, :focus-visible) > .ta-block-grip-tooltip {
+    visibility: visible;
+    transition: visibility 0s 250ms;
+}
+.ta-block-grip.is-pressed { cursor: grabbing; }
+.ta-block-controls.is-dragging { opacity: 0; cursor: grabbing; }
+.ta-block-drag-source, .ta-block-drag-preview, .ta-block-drop {
+    position: fixed;
+    pointer-events: none;
+}
+.ta-block-drag-source[hidden], .ta-block-drag-preview[hidden], .ta-block-drop[hidden] { display: none; }
+.ta-block-drag-source {
+    z-index: calc(var(--layer-popover, 100) - 2);
+    background: color-mix(in srgb, var(--interactive-accent) 13%, transparent);
+    box-shadow: inset 2px 0 0 var(--interactive-accent);
+    border-radius: var(--ta-control-radius);
+}
+.ta-block-drag-preview {
+    z-index: calc(var(--layer-popover, 100) - 1);
+    top: 0;
+    left: 0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    box-sizing: border-box;
+    max-width: min(300px, calc(100vw - 16px));
+    padding: 8px 11px;
+    overflow: hidden;
+    color: var(--text-normal);
+    background: var(--ta-surface);
+    border: 1px solid var(--ta-line);
+    border-radius: var(--ta-control-radius);
+    box-shadow: var(--ta-shadow);
+    font: var(--font-ui-small, 13px) / 1.45 var(--font-interface, system-ui, sans-serif);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.ta-block-drag-preview.is-heading { font-weight: var(--font-semibold, 600); }
+.ta-block-drop {
+    z-index: var(--layer-popover, 100);
+    height: 2px;
+    background: var(--interactive-accent);
+    border-radius: 1px;
+}
+
 /* All editor popovers share the same surface and control states. */
 .ta-panel {
     position: fixed;

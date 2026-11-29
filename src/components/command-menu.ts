@@ -31,9 +31,10 @@ export class CommandMenu {
     private rows: HTMLButtonElement[] = [];
     private readonly hint: HTMLDivElement;
     private readonly list: HTMLDivElement;
+    private blockInsert = false;
     constructor(private props: {
         parent: HTMLElement;
-        onMenu: (id: CommandId, action: SlashAction) => void;
+        onMenu: (id: CommandId, action: SlashAction, blockInsert: boolean) => void;
         entries: (query: string) => { results: MenuEntry[]; insertBelow: boolean };
     }) {
         this.menu = props.parent.createDiv({ cls: 'ta-panel ta-command' });
@@ -44,20 +45,22 @@ export class CommandMenu {
         this.list = this.menu.createDiv({ cls: 'ta-command-results', attr: { role: 'presentation' } });
         this.hide();
     }
-    search(query: string) {
+    search(query: string, blockInsert = false) {
         const { results, insertBelow } = this.props.entries(query);
+        this.blockInsert = blockInsert;
         this.results = results;
         this.selected = Math.max(0, this.results.findIndex(entry => !entry.reason));
-        this.render(insertBelow);
+        this.menu.setAttribute('aria-label', t(blockInsert ? 'insertBlock' : 'slashMenu'));
+        this.render(insertBelow, blockInsert);
         this.list.scrollTop = 0;
         if (this.selected > 0) this.highlight();
     }
-    private render(insertBelow: boolean) {
+    private render(insertBelow: boolean, blockInsert: boolean) {
         this.list.empty();
         const showRowActions = this.results.some(entry => entry.action === 'convert' || (insertBelow && entry.atCursor));
         this.hint.hidden = !insertBelow || !this.results.length || showRowActions;
         if (!this.hint.hidden) this.hint.textContent = t('insertBelowAction');
-        if (!this.results.length) this.list.createDiv({ cls: 'ta-empty', text: t('noMatches') });
+        if (!this.results.length) this.list.createDiv({ cls: 'ta-empty', text: t(blockInsert ? 'noBlockInsertions' : 'noMatches') });
         this.rows = this.results.map(({ id, action, name: command, iconName, atCursor, reason }, i) => {
             const title = t(atCursor ? 'insertAtCursor' : action === 'convert' ? 'convertTo' : insertBelow ? 'insertBelow' : 'insert', { command });
             const row = this.list.createEl('button', {
@@ -77,7 +80,7 @@ export class CommandMenu {
             }
             if (reason) row.createSpan({ cls: 'ta-command-reason', text: reason });
             row.addEventListener('mousemove', () => { if (this.selected !== i) { this.selected = i; this.highlight(); } });
-            row.addEventListener('click', () => { if (!reason) this.props.onMenu(id, action); });
+            row.addEventListener('click', () => { if (!reason) this.props.onMenu(id, action, blockInsert); });
             return row;
         });
     }
@@ -98,7 +101,7 @@ export class CommandMenu {
         }
         if (key === 'Enter') {
             const entry = this.results[this.selected];
-            if (entry && !entry.reason) this.props.onMenu(entry.id, entry.action);
+            if (entry && !entry.reason) this.props.onMenu(entry.id, entry.action, this.blockInsert);
             return true;
         }
         return false;

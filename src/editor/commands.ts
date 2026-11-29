@@ -1,6 +1,6 @@
 import { CODE_LAN, CONTENT_MAP } from '../constants';
 import { t } from '../i18n';
-import { Edit, lineRange, slashEdit, SlashAction, Trigger } from './markdown';
+import { BlockInsertTarget, Edit, lineRange, planBlockInsert, slashEdit, SlashAction, Trigger } from './markdown';
 
 export const templates: Record<string, string> = {
     'insert-text': '', 'insert-todo': '- [ ] ', 'insert-bulletList': '- ', 'insert-numberList': '1. ',
@@ -15,12 +15,25 @@ export function bookmarkTemplate(fields = '') {
     return `\`\`\`${CODE_LAN}\n${fields}\n\`\`\`\n`;
 }
 
-export function insertEdit(text: string, from: number, to: number, command: string, trigger?: Trigger, custom?: string, action: SlashAction = 'insert'): Edit | null {
-    const template = custom ?? (command === 'insert-table'
+function commandTemplate(command: string, custom?: string) {
+    return custom ?? (command === 'insert-table'
         ? `| ${t('tableColumn', { number: 1 })} | ${t('tableColumn', { number: 2 })} |\n| --- | --- |\n|  |  |`
         : templates[command]);
+}
+
+function templateCursor(command: string, template: string) {
+    return command === 'insert-code' ? 4 : command === 'insert-math' ? 3 : command === 'insert-embed' ? template.length - 2 : template.length;
+}
+
+export function insertBlockEdit(text: string, target: BlockInsertTarget, command: string, custom?: string): Edit | null {
+    const template = commandTemplate(command, custom);
+    return template === undefined ? null : planBlockInsert(text, target, command, template, templateCursor(command, template));
+}
+
+export function insertEdit(text: string, from: number, to: number, command: string, trigger?: Trigger, custom?: string, action: SlashAction = 'insert'): Edit | null {
+    const template = commandTemplate(command, custom);
     if (template === undefined) return null;
-    const offset = command === 'insert-code' ? 4 : command === 'insert-math' ? 3 : command === 'insert-embed' ? template.length - 2 : template.length;
+    const offset = templateCursor(command, template);
     if (trigger) return slashEdit(text, trigger, command, template, action, offset);
     // Standalone commands insert; only explicit conversion commands change a block.
     const line = lineRange(text, from);

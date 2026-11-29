@@ -120,6 +120,13 @@ function submit(url) {
     modal.contentEl.querySelector('button').click();
 }
 function text(view) { return view.state.doc.toString(); }
+function hoverLine(view, lineNumber, margin = 40) {
+    view.scrollDOM.getBoundingClientRect = () => new dom.window.DOMRect(10, 10, 480, 280);
+    const line = view.contentDOM.querySelectorAll('.cm-line')[lineNumber - 1];
+    line.style.paddingLeft = '0';
+    line.getBoundingClientRect = () => new dom.window.DOMRect(10 + margin, 25 + lineNumber * 24, 400, 24);
+    line.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 10 + margin, clientY: 35 + lineNumber * 24 }));
+}
 test.afterEach(() => { while (controllers.length) controllers.pop().destroy(); });
 
 test('rapid preference edits refresh immediately and save in order after a failed write', async () => {
@@ -476,6 +483,171 @@ test('deleting the slash closes; two editors never share trigger or write target
     select(a.view, 0, a.view.state.doc.length); type(a.view, '/');
     a.view.dispatch({ changes: { from: 0, to: 1 } });
     assert(!a.controller.commands.isVisible());
+});
+
+test('the left plus opens the existing menu for the hovered block and inserts in one undo step', () => {
+    const original = '保留光标所在段落\n\n> 引用\n> 续行';
+    const { view, controller, settings } = editor(original);
+    const command = { id: 'custom:snippet', name: '文本片段', text: '片段' };
+    settings.customCommands = [command];
+    settings.commandOrder = [command.id, 'insert-heading2', ...settings.commandOrder.filter(id => id !== 'insert-heading2')];
+    settings.cmdsSorting = [command.id, 'insert-heading2', 'insert-todo'];
+    const button = controller.blockHandle.button;
+    hoverLine(view, 4);
+    assert(!button.hidden);
+    assert(parseFloat(controller.blockHandle.element.style.left) + 28 < 50);
+    button.click();
+    assert.equal(button.getAttribute('aria-expanded'), 'true');
+    assert.equal(controller.commands.menu.getAttribute('aria-label'), '插入块');
+    assert.deepEqual([...controller.commands.menu.querySelectorAll('.ta-command-label')].map(row => row.textContent), ['标题 2', '待办']);
+    assert.equal(text(view), original);
+    assert.equal(controller.trigger, undefined);
+    assert.equal(view.state.selection.main.head, 0);
+    assert(press(view, 'Enter').defaultPrevented);
+    assert.equal(text(view), original + '\n## ');
+    assert.equal(view.state.selection.main.head, text(view).length);
+    assert(undo(view));
+    assert.equal(text(view), original);
+    assert.equal(view.state.selection.main.head, 0);
+});
+
+test('block insertion stays in the hovered split and dismisses stale targets', () => {
+    const a = editor('第一窗'), b = editor('- 父\n  - 子\n- 同级');
+    a.view.focus();
+    const handle = b.controller.blockHandle.button;
+    hoverLine(b.view, 2, 16);
+    assert(handle.hidden);
+    hoverLine(b.view, 2);
+    assert(!handle.hidden);
+    b.view.contentDOM.querySelectorAll('.cm-line')[1].style.paddingLeft = '48px';
+    b.view.dom.dispatchEvent(new dom.window.MouseEvent('pointerleave'));
+    const nestedLine = b.view.contentDOM.querySelectorAll('.cm-line')[1];
+    nestedLine.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true }));
+    assert(parseFloat(b.controller.blockHandle.element.style.left) + 28 < nestedLine.getBoundingClientRect().left);
+    handle.click();
+    assert.equal(document.activeElement, b.view.contentDOM);
+    assert(!a.controller.commands.isVisible());
+    const pending = b.controller.commands.menu.querySelector('[aria-label="在下方插入待办"]');
+    assert(pending);
+    b.view.dispatch({ effects: infoEffect.of({ file: { path: 'second.md' } }) });
+    assert(!b.controller.commands.isVisible());
+    pending.click();
+    assert.equal(text(b.view), '- 父\n  - 子\n- 同级');
+    hoverLine(b.view, 2);
+    handle.click();
+    b.controller.commands.menu.querySelector('[aria-label="在下方插入待办"]').click();
+    assert.equal(text(a.view), '第一窗');
+    assert.equal(text(b.view), '- 父\n  - 子\n  - [ ] \n- 同级');
+});
+
+test('block controls align with the first text row below heading padding', () => {
+    const { view, controller } = editor('## 标题');
+    hoverLine(view, 1);
+    const line = view.contentDOM.querySelector('.cm-line');
+    line.style.paddingTop = '18px';
+    line.style.paddingBottom = '4px';
+    line.style.lineHeight = '28px';
+    line.getBoundingClientRect = () => new dom.window.DOMRect(64, 49, 400, 78);
+    view.dom.dispatchEvent(new dom.window.MouseEvent('pointerleave'));
+    line.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 64, clientY: 80 }));
+    assert(!controller.blockHandle.grip.hidden);
+    assert.equal(controller.blockHandle.element.style.top, '69px');
+});
+
+test('block drag follows the pointer, highlights the whole source, and can be canceled or undone', () => {
+    const original = '第一段\n第二行\n\n> 引用\n> 续行\n\n最后一段';
+    const { view, controller } = editor(original);
+    const other = editor('另一面板');
+    hoverLine(view, 1);
+    const grip = controller.blockHandle.grip;
+    const marker = document.body.querySelectorAll('.ta-block-drop');
+    const dropLine = marker[marker.length - 2];
+    const preview = controller.blockDrag.preview;
+    const highlight = controller.blockDrag.highlight;
+    assert(!grip.hidden);
+    assert(!grip.hasAttribute('title'));
+    assert.equal(grip.getAttribute('aria-label'), '移动块');
+    const tooltip = grip.querySelector('.ta-block-grip-tooltip');
+    assert.equal(tooltip.textContent, '移动块');
+    assert.equal(tooltip.getAttribute('aria-hidden'), 'true');
+    const block = line => ({ from: line.from, top: line.number * 24, bottom: line.number * 24 + 24 });
+    let documentTop = 20;
+    Object.defineProperty(view, 'documentTop', { get: () => documentTop });
+    view.lineBlockAt = pos => block(view.state.doc.lineAt(pos));
+    view.lineBlockAtHeight = height => block(view.state.doc.line(Math.max(1, Math.min(view.state.doc.lines, Math.floor(height / 24)))));
+    view.contentDOM.getBoundingClientRect = () => new dom.window.DOMRect(50, 10, 400, 280);
+    view.coordsAtPos = () => new dom.window.DOMRect(56, documentTop + 24, 1, 16);
+    const pointer = (name, x, y) => {
+        const event = new dom.window.MouseEvent(name, { bubbles: true, cancelable: true, clientX: x, clientY: y });
+        Object.defineProperty(event, 'pointerId', { value: 1 });
+        grip.dispatchEvent(event);
+    };
+    const drag = () => {
+        pointer('pointerdown', 25, 47);
+        assert(grip.classList.contains('is-pressed'));
+        assert(dropLine.hidden);
+        assert(preview.hidden);
+        assert(highlight.hidden);
+        pointer('pointermove', 90, 205);
+    };
+    const assertCleared = () => {
+        assert(dropLine.hidden);
+        assert(preview.hidden);
+        assert(highlight.hidden);
+        assert.equal(preview.textContent, '');
+        assert(!grip.classList.contains('is-pressed'));
+    };
+    drag();
+    assert(!dropLine.hidden);
+    assert.equal(dropLine.style.top, '211px');
+    assert(!preview.hidden);
+    assert.equal(preview.textContent, '第一段\n第二行');
+    assert.equal(preview.style.transform, 'translate(104px, 219px)');
+    assert(!highlight.hidden);
+    assert.equal(highlight.style.top, '44px');
+    assert.equal(highlight.style.height, '48px');
+    pointer('pointermove', 100, 215);
+    assert.equal(preview.style.transform, 'translate(114px, 229px)');
+    documentTop = -36;
+    controller.reposition();
+    assert.equal(highlight.style.top, '10px');
+    assert.equal(highlight.style.height, '26px');
+    assert.equal(preview.style.transform, 'translate(114px, 229px)');
+    documentTop = 20;
+    assert.equal(text(view), original);
+    assert(press(view, 'Escape').defaultPrevented);
+    pointer('pointerup', 90, 205);
+    assertCleared();
+    assert.equal(text(view), original);
+
+    hoverLine(view, 1);
+    drag();
+    Object.defineProperties(preview, { offsetWidth: { value: 160 }, offsetHeight: { value: 54 } });
+    pointer('pointermove', dom.window.innerWidth - 5, dom.window.innerHeight - 5);
+    assert.equal(preview.style.transform, `translate(${dom.window.innerWidth - 179}px, ${dom.window.innerHeight - 73}px)`);
+    pointer('pointermove', 600, 205);
+    assert(dropLine.hidden);
+    assert(!preview.hidden);
+    pointer('pointerup', 600, 205);
+    assert.equal(text(view), original);
+    assertCleared();
+
+    hoverLine(view, 1);
+    drag();
+    view.dispatch({ effects: infoEffect.of({ file: { path: 'changed.md' } }) });
+    pointer('pointerup', 90, 205);
+    assert.equal(text(view), original);
+    assertCleared();
+
+    hoverLine(view, 1);
+    drag();
+    pointer('pointerup', 90, 205);
+    assert.equal(text(view), '> 引用\n> 续行\n\n最后一段\n\n第一段\n第二行');
+    assertCleared();
+    assert.equal(text(other.view), '另一面板');
+    assert(undo(view));
+    assert.equal(text(view), original);
+    assert.equal(view.state.selection.main.head, 0);
 });
 
 test('a slash-only heading inserts after adjacent lines or a task by keyboard or mouse', () => {

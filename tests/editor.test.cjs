@@ -13,10 +13,72 @@ function load(file) {
     return m.exports;
 }
 const md = load('src/editor/markdown');
-const { bookmarkTemplate, insertEdit } = load('src/editor/commands');
+const { bookmarkTemplate, insertBlockEdit, insertEdit } = load('src/editor/commands');
 const { searchCommands } = load('src/editor/search');
 const { HEADING_MENU, CMD_CONFIG } = load('src/constants');
 function apply(text, edit) { assert(edit, 'expected supported edit'); return text.slice(0, edit.from) + edit.insert + text.slice(edit.to); }
+
+test('block insertion appends after the complete hovered block at its Markdown level', () => {
+    for (const [source, line, command, expected] of [
+        ['', '', 'insert-todo', '- [ ] '],
+        ['正文\n第二行\n\n下文', '第二行', 'insert-heading2', '正文\n第二行\n## \n\n下文'],
+        ['- 父\n  - 子\n    续行\n  - 同级\n- 外', '  - 子', 'insert-todo', '- 父\n  - 子\n    续行\n  - [ ] \n  - 同级\n- 外'],
+        ['- 父\n  - 子\n- 外', '- 父', 'insert-heading2', '- 父\n  - 子\n## \n- 外'],
+        ['> 引用\n> 续行\n\n尾部', '> 续行', 'insert-heading2', '> 引用\n> 续行\n## \n\n尾部'],
+        ['> 引用', '> 引用', 'insert-quote', '> 引用\n\n> '],
+    ]) {
+        const target = md.blockInsertTarget(source, source.indexOf(line));
+        assert(target, line);
+        assert.equal(apply(source, insertBlockEdit(source, target, command)), expected);
+    }
+});
+
+test('block insertion skips protected structures and preserves automatic numbering for existing items', () => {
+    for (const [source, line] of [
+        ['---\na: b\n---\n\n正文', 'a: b'],
+        ['```\n示例\n```', '示例'],
+        ['$$\nx+y\n$$', 'x+y'],
+        ['| A |\n|---|\n| B |', '| B |'],
+    ]) assert.equal(md.blockInsertTarget(source, source.indexOf(line)), null);
+    const source = '1. 第一项\n1. 仍应自动编号';
+    const target = md.blockInsertTarget(source, 0);
+    assert(target);
+    assert.equal(insertBlockEdit(source, target, 'insert-todo'), null);
+    assert.equal(apply(source, insertBlockEdit(source, target, 'insert-numberList')), '1. 第一项\n1. \n1. 仍应自动编号');
+});
+
+test('moves whole paragraphs, quotes and list items, keeping their existing Markdown and children', () => {
+    for (const [source, origin, hovered, side, expected] of [
+        ['甲  \n甲续行\n\n## 标题\n乙', '甲续行', '乙', 'after', '## 标题\n\n乙\n\n甲  \n甲续行'],
+        ['> 第一行\n> 第二行\n\n正文', '第二行', '正文', 'after', '正文\n\n> 第一行\n> 第二行'],
+        ['段落\n\n- 父\n  - 子\n- 邻', '段落', '  - 子', 'after', '- 父\n  - 子\n- 邻\n\n段落'],
+        ['- 父\n  - 子\n- 邻\n  - 邻子', '- 父', '- 邻', 'after', '- 邻\n  - 邻子\n- 父\n  - 子'],
+        ['- 父\n  - 甲\n  - 乙\n- 外', '  - 甲', '  - 乙', 'after', '- 父\n  - 乙\n  - 甲\n- 外'],
+        ['8. 八\n9. 九\n10. 十', '10. 十', '8. 八', 'before', '8. 十\n9. 八\n10. 九'],
+        ['甲\n\n# 标题\n乙', '甲', '# 标题', 'after', '# 标题\n\n甲\n\n乙'],
+    ]) {
+        const first = md.blockInsertTarget(source, source.indexOf(origin)).retained;
+        const second = md.blockInsertTarget(source, source.indexOf(hovered)).retained;
+        const target = md.blockDropTarget(first, second);
+        assert(target, hovered);
+        const edit = md.moveBlockEdit(source, first, target, side);
+        assert.equal(apply(source, edit), expected);
+        assert.equal(edit.anchor, edit.head);
+        assert.equal(md.lineRange(expected, edit.head).from, expected.lastIndexOf('\n', edit.head - 1) + 1);
+    }
+});
+
+test('does not move a list item across parents, into its own subtree, or turn a rule into frontmatter', () => {
+    const nested = '- 父\n  - 子\n- 邻\n  - 邻子';
+    const node = (source, line) => md.blockInsertTarget(source, source.indexOf(line)).retained;
+    const parent = node(nested, '- 父'), child = node(nested, '- 子'), otherChild = node(nested, '- 邻子');
+    assert.equal(md.blockDropTarget(parent, child), null);
+    assert.equal(md.blockDropTarget(child, otherChild), null);
+    assert.equal(md.moveBlockEdit(nested, child, otherChild, 'before'), null);
+    assert.equal(md.moveBlockEdit(nested, parent, node(nested, '- 邻'), 'before'), null);
+    const withRule = '段落\n\n---\n\n# 标题';
+    assert.equal(md.moveBlockEdit(withRule, node(withRule, '段落'), node(withRule, '# 标题'), 'after'), null);
+});
 
 test('slash conversion preserves text, neighbours and list indentation', () => {
     for (const [source, expected] of [['正文 /待办', '- [ ] 正文 '], ['- 原文 /待办\n- 相邻', '- [ ] 原文 \n- 相邻'], ['- 父\n  - 子/待办\n- 相邻', '- 父\n  - [ ] 子\n- 相邻']]) {
