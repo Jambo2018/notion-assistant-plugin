@@ -4,6 +4,10 @@ on:
   push:
     tags:
       - "*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   PLUGIN_NAME: typing-assistant
@@ -13,75 +17,97 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v2
-      - name: Use Node.js
-        uses: actions/setup-node@v6
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
         with:
           node-version: "24"
 
-      - name: Build
-        id: build
+      - name: Install dependencies, test and build
         run: |
-          yarn install
-          yarn build
-          mkdir ${{ env.PLUGIN_NAME }}
-          cp main.js manifest.json styles.css ${{ env.PLUGIN_NAME }}
-          zip -r ${{ env.PLUGIN_NAME }}.zip ${{ env.PLUGIN_NAME }}
-          ls
-          echo "::set-output name=tag_name::$(git tag --sort version:refname | tail -n 1)"
+          npm exec --yes --package=yarn@1.22.22 -c '
+            set -e
+            test "$(yarn --version)" = 1.22.22
+            yarn install --frozen-lockfile --non-interactive
+            yarn test
+            yarn build
+          '
 
-      - name: Create Release
-        id: create_release
-        uses: actions/create-release@v1
+      - name: Package and check release assets
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ github.ref }}
-        with:
-          tag_name: ${{ github.ref }}
-          release_name: ${{ github.ref }}
-          draft: false
-          prerelease: false
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          version=$(node -p "require('./manifest.json').version")
+          tag=${RELEASE_TAG:-$version}
+          if [[ "${tag#v}" != "$version" || "$tag" == *[!a-zA-Z0-9._-]* ]]; then
+            echo "::error::Release tag must match manifest version $version."
+            exit 1
+          fi
+          mkdir -p "release" "$PLUGIN_NAME"
+          cp main.js manifest.json styles.css "$PLUGIN_NAME/"
+          cp "$PLUGIN_NAME/"* release/
+          zip -q "release/$PLUGIN_NAME-$tag.zip" "$PLUGIN_NAME/"{main.js,manifest.json,styles.css}
+          for asset in main.js manifest.json styles.css; do
+            unzip -p "release/$PLUGIN_NAME-$tag.zip" "$PLUGIN_NAME/$asset" | cmp - "release/$asset"
+          done
 
-      - name: Upload zip file
-        id: upload-zip
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/upload-artifact@v7
         with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ./${{ env.PLUGIN_NAME }}.zip
-          asset_name: ${{ env.PLUGIN_NAME }}-${{ steps.build.outputs.tag_name }}.zip
-          asset_content_type: application/zip
+          name: plugin-release-assets
+          path: release/
+          if-no-files-found: error
 
-      - name: Upload main.js
-        id: upload-main
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ./main.js
-          asset_name: main.js
-          asset_content_type: text/javascript
+  attest:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
 
-      - name: Upload manifest.json
-        id: upload-manifest
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v8
         with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ./manifest.json
-          asset_name: manifest.json
-          asset_content_type: application/json
+          name: plugin-release-assets
+          path: release
+      - uses: actions/attest@v4
+        with:
+          subject-path: release/*
+      - name: Verify provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for asset in release/*; do
+            gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF"
+          done
 
-      - name: Upload styles.css
-        id: upload-css
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: attest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v6
         with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ./styles.css
-          asset_name: styles.css
-          asset_content_type: text/css
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: plugin-release-assets
+          path: release
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          notes=".github/release-notes/${RELEASE_TAG#v}.md"
+          if [[ -f "$notes" ]]; then
+            notes_args=(--notes-file "$notes")
+          else
+            notes_args=(--generate-notes)
+          fi
+          gh release create --verify-tag "${notes_args[@]}" -- "$RELEASE_TAG" release/*
