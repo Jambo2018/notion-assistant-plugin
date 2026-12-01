@@ -98,6 +98,7 @@ const { createEditorExtension } = load('src/editor/controller');
 const { normalizeCommandOrder } = load('src/command-order');
 const { ExampleSettingTab } = load('src/components/plugin-setting');
 const { validLink } = load('src/components/link-input-modal');
+const { generateBookMark } = load('src/util/link-bookmark');
 const controllers = [];
 function editor(doc = '') {
     const mode = new Compartment(), instances = new Set();
@@ -882,15 +883,92 @@ test('bookmark cancellation and stale async document never mutate either file; v
     view.dispatch({ effects: infoEffect.of({ file: { path: 'other.md' }, editor: {} }) });
     requests.shift()('<title>合成标题</title>'); await new Promise(resolve => setImmediate(resolve));
     assert.equal(text(view), '/bookmark'); assert(notices.some(n => n.includes('未写入')));
-    controller.trigger = { from: 0, to: 9, query: 'bookmark' }; controller.run('bookmark', true); submit('https://example.com');
-    requests.shift()('<title>合成标题</title>'); await new Promise(resolve => setImmediate(resolve));
+    controller.trigger = { from: 0, to: 9, query: 'bookmark' }; controller.run('bookmark', true); submit('https://example.com/news/post');
+    requests.shift()('<title>合成标题</title><meta property="og:image" content="/cover.png"><link rel="icon" href="../favicon.ico">');
+    await new Promise(resolve => setImmediate(resolve));
     assert(text(view).includes('title:合成标题')); assert(!text(view).includes('/bookmark'));
+    assert(text(view).includes('coverImg:https://example.com/cover.png'));
+    assert(text(view).includes('logo:https://example.com/favicon.ico'));
     assert(undo(view)); assert.equal(text(view), '/bookmark');
+});
+
+test('a failed metadata request still inserts a usable URL-only bookmark in one undo step', async t => {
+    t.mock.method(obsidian, 'request', async () => { throw new Error('offline'); });
+    t.mock.method(console, 'warn', () => {});
+    const { view, controller } = editor('/bookmark');
+    select(view, 9, 9);
+    controller.trigger = { from: 0, to: 9, query: 'bookmark' };
+    controller.run('bookmark', true);
+    submit('https://example.com');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(text(view).trimEnd(), '```link-bookmark\nurl:https://example.com\n```');
+    assert(undo(view));
+    assert.equal(text(view), '/bookmark');
+    assert.equal(view.state.selection.main.head, 9);
 });
 test('link dialog rejects executable protocols and accepts ordinary relative and web links', () => {
     for (const url of ['javascript:alert(1)', 'data:text/html,evil', 'a\nb', 'https://x/a(b)']) assert.equal(validLink(url), false);
-    for (const url of ['https://example.com/path', '#heading', 'note.md', 'mailto:person@example.com']) assert.equal(validLink(url), true);
+    for (const url of ['https://example.com/path', '#heading', 'note.md', 'mailto:person@example.com', 'obsidian://open?vault=Notes']) assert.equal(validLink(url), true);
     assert.equal(validLink('note.md', true), false);
+});
+
+test('saved bookmarks keep the original text, navigation target and preview images', t => {
+    const open = t.mock.method(window, 'open', () => {});
+    // Field order and syntax written by 0.2.7 and 0.3.2.
+    const source = [
+        'url:https://example.com/articles/one?ref=a:b#intro',
+        'title:原有书签',
+        'description:正文:含冒号',
+        'coverImg:https://images.example.com/cover.png',
+        'logo:https://example.com/favicon.ico',
+        '',
+    ].join('\r\n');
+    const card = generateBookMark(source, document);
+    assert.equal(card.querySelector('.ta-bookmark-title').textContent, '原有书签');
+    assert.equal(card.querySelector('.ta-bookmark-description').textContent, '正文:含冒号');
+    const url = 'https://example.com/articles/one?ref=a:b#intro';
+    assert.equal(card.querySelector('.ta-bookmark-url-text').textContent, url);
+    assert.deepEqual(Array.from(card.querySelectorAll('img'), image => image.src), [
+        'https://example.com/favicon.ico',
+        'https://images.example.com/cover.png',
+    ]);
+    card.click();
+    assert.deepEqual(open.mock.calls[0].arguments, [url, '_blank', 'noopener,noreferrer']);
+    const minimal = generateBookMark('url:http://example.com', document);
+    assert.equal(minimal.querySelectorAll('img').length, 0);
+    assert.equal(minimal.querySelector('.ta-bookmark-url-text').textContent, 'http://example.com');
+});
+
+test('bookmarks resolve relative previews and keep inline image data in an image element', () => {
+    const embedded = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    const card = generateBookMark('url:https://example.com/news/post\nlogo:' + embedded + '\ncoverImg:../cover.png', document);
+    assert.deepEqual(Array.from(card.querySelectorAll('img'), image => image.src), [
+        embedded,
+        'https://example.com/cover.png',
+    ]);
+    const relative = generateBookMark('url:http://example.com/news/post\nlogo:/favicon.ico\ncoverImg://cdn.example.com/cover.png', document);
+    assert.deepEqual(Array.from(relative.querySelectorAll('img'), image => image.src), [
+        'http://example.com/favicon.ico',
+        'http://cdn.example.com/cover.png',
+    ]);
+});
+
+test('invalid bookmark destinations stay readable and image errors only remove the affected preview', t => {
+    const open = t.mock.method(window, 'open', () => {});
+    for (const url of ['', 'mailto:person@example.com', 'https://']) {
+        const card = generateBookMark('title:旧笔记\nurl:' + url + '\nlogo:./icon.png', document);
+        assert.equal(card.querySelector('.ta-bookmark-title').textContent, '旧笔记');
+        assert.equal(card.querySelector('.ta-bookmark-url-text').textContent, url);
+        assert.equal(card.querySelector('img'), null);
+        card.click();
+    }
+    assert.equal(open.mock.callCount(), 0);
+    const card = generateBookMark('url:https://example.com\nlogo:file:///icon.png\ncoverImg:https://example.com/cover.png', document);
+    assert.equal(card.querySelector('.ta-bookmark-url-logo'), null);
+    card.querySelector('.ta-bookmark-cover img').dispatchEvent(new dom.window.Event('error'));
+    assert.equal(card.querySelector('.ta-bookmark-cover'), null);
+    card.click();
+    assert.equal(open.mock.callCount(), 1);
 });
 
 test('public command IDs and editor arguments remain compatible across menu and keyboard entry points', () => {

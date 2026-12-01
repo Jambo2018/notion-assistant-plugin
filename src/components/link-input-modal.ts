@@ -1,10 +1,11 @@
 import { App, Modal, Setting, Notice } from 'obsidian';
 import { t } from '../i18n';
+import { bookmarkPageUrl } from '../util/link-bookmark';
 
 export function validLink(url: string, bookmark = false) {
     if (!url || /[\s<>()[\]\\\u0000-\u001f]/.test(url)) return false;
     if (/^(?:javascript|data|vbscript):/i.test(url)) return false;
-    return bookmark ? /^https?:\/\/[^/]+/i.test(url) : !/^[a-z][\w+.-]*:/i.test(url) || /^(https?|mailto|obsidian):/i.test(url);
+    return bookmark ? !!bookmarkPageUrl(url) : !/^[a-z][\w+.-]*:/i.test(url) || /^(https?|mailto|obsidian):/i.test(url);
 }
 export class InsertLinkModal extends Modal {
     private submitted = false;

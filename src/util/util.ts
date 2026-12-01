@@ -1,4 +1,5 @@
 import { addIcon, request } from "obsidian";
+import { bookmarkImageUrl, bookmarkPageUrl } from "./link-bookmark";
 export * from './cmd-generate';
 export * from "./link-bookmark";
 export interface LinkResult {
@@ -9,16 +10,9 @@ export interface LinkResult {
 	coverImg?: string;
 }
 
-const handleUrlPrefix = (link: string, url: string) => {
-	if (/^\/\//.test(url)) {
-		url = link.split(":")[0] + ":" + url;
-	} else if (/^\/[^/]/.test(url)) {
-		url = link.split("?")[0] + url;
-	}
-	return url;
-};
 export const linkParse = async (link: string): Promise<LinkResult> => {
 	const result: LinkResult = { url: link };
+	const page = bookmarkPageUrl(link);
 	try {
 		const html = await request(link);
 		if (html) {
@@ -41,17 +35,11 @@ export const linkParse = async (link: string): Promise<LinkResult> => {
 			if (!imgMatch || imgMatch.length <= 1) {
 				imgMatch = html.match(/<img[^>]*src="(.*?)"[^>]*>/);
 			}
-			result.coverImg = imgMatch?.[1] ?? "";
-			if (result.coverImg) {
-				result.coverImg = handleUrlPrefix(link, result.coverImg);
-			}
+			result.coverImg = bookmarkImageUrl(imgMatch?.[1] ?? "", page) ?? "";
 			const logoMatch = html.match(
 				/<link[^>]*icon[^>]*href="([^"]*)"[^>]*>/
 			);
-			result.logo = logoMatch?.[1] ?? "";
-			if (result.logo) {
-				result.logo = handleUrlPrefix(link, result.logo);
-			}
+			result.logo = bookmarkImageUrl(logoMatch?.[1] ?? "", page) ?? "";
 		}
 		return result;
 	} catch (e) {

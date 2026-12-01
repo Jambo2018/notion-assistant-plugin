@@ -24,10 +24,13 @@
     background: var(--ta-surface);
     border: 1px solid var(--ta-line);
     border-radius: var(--ta-radius);
+}
+
+.ta-bookmark.is-clickable {
     cursor: pointer;
 }
 
-.ta-bookmark:hover {
+.ta-bookmark.is-clickable:hover {
     background: var(--ta-inset);
     border-color: var(--background-modifier-border-hover, var(--ta-line));
 }
@@ -70,7 +73,7 @@
     width: 14px;
     height: 14px;
     flex: 0 0 14px;
-    background: center / contain no-repeat;
+    object-fit: contain;
 }
 
 .ta-bookmark-url-text {
@@ -81,7 +84,17 @@
 
 .ta-bookmark-cover {
     flex: 1;
-    background: center / cover no-repeat;
+    position: relative;
+    min-width: 0;
+}
+
+.ta-bookmark-cover img {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
 }
 
 @media screen and (max-width: 400px) {

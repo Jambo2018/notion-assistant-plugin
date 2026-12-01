@@ -37,7 +37,7 @@ export default class TypingAsstPlugin extends Plugin {
         this.addSettingTab(new ExampleSettingTab(this.app, this));
         loadCommands.call(this);
         this.registerEditorExtension(createEditorExtension(this.app, () => this.settings, this.editors));
-        this.registerMarkdownCodeBlockProcessor(CODE_LAN, (source, el) => { el.appendChild(generateBookMark(source)); });
+        this.registerMarkdownCodeBlockProcessor(CODE_LAN, (source, el) => { el.appendChild(generateBookMark(source, el.ownerDocument)); });
         this.refreshSettings();
     }
     executeInsert(editor: Editor, id: string) {
