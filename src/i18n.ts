@@ -10,7 +10,7 @@ function hostLanguage(): string {
     if (typeof getLanguage === 'function') return getLanguage() || '';
     // Hosts before Obsidian 1.8.7 store their language preference locally.
     try {
-        return globalThis.localStorage?.getItem('language') || '';
+        return typeof window === 'undefined' ? '' : window.localStorage?.getItem('language') || '';
     } catch {
         return '';
     }
@@ -22,7 +22,7 @@ export function activeLocale(): LocaleConfig {
 
 function formatMessage(locale: LocaleConfig, key: keyof Messages, values: Record<string, string | number> = {}): string {
     const message = locale.messages[key] ?? defaultLocale.messages[key];
-    return message.replace(/\{(\w+)\}/g, (match, name) => String(values[name] ?? match));
+    return message.replace(/\{(\w+)\}/g, (match, name: string) => String(values[name] ?? match));
 }
 
 export function t(key: keyof Messages, values?: Record<string, string | number>): string {

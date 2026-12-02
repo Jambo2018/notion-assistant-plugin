@@ -8,7 +8,6 @@ import { loadCommands } from './src/util/cmd-generate';
 import { EditorController, createEditorExtension } from './src/editor/controller';
 import { insertEdit } from './src/editor/commands';
 import { BlockType, convertBlock, toggleUnderline, blockAt } from './src/editor/markdown';
-import { t } from './src/i18n';
 
 export default class TypingAsstPlugin extends Plugin {
     settings: ExamplePluginSettings;
@@ -28,8 +27,6 @@ export default class TypingAsstPlugin extends Plugin {
         return write;
     }
     refreshSettings() {
-        document.documentElement.style.setProperty('--show-empty-prompt', this.settings.showPlaceholder ? 'block' : 'none');
-        document.documentElement.style.setProperty('--ta-empty-line-hint', JSON.stringify(t('emptyLineHint')));
         for (const editor of this.editors) editor.refresh();
     }
     async onload() {
@@ -37,7 +34,7 @@ export default class TypingAsstPlugin extends Plugin {
         this.addSettingTab(new ExampleSettingTab(this.app, this));
         loadCommands.call(this);
         this.registerEditorExtension(createEditorExtension(this.app, () => this.settings, this.editors));
-        this.registerMarkdownCodeBlockProcessor(CODE_LAN, (source, el) => { el.appendChild(generateBookMark(source, el.ownerDocument)); });
+        this.registerMarkdownCodeBlockProcessor(CODE_LAN, (source, el) => { generateBookMark(source, el); });
         this.refreshSettings();
     }
     executeInsert(editor: Editor, id: string) {
@@ -73,7 +70,5 @@ export default class TypingAsstPlugin extends Plugin {
     onunload() {
         for (const editor of this.editors) editor.destroy();
         this.editors.clear();
-        document.documentElement.style.removeProperty('--show-empty-prompt');
-        document.documentElement.style.removeProperty('--ta-empty-line-hint');
     }
 }

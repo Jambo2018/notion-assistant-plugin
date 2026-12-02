@@ -110,4 +110,4 @@ jobs:
           else
             notes_args=(--generate-notes)
           fi
-          gh release create --verify-tag "${notes_args[@]}" -- "$RELEASE_TAG" release/*
+          gh release create --verify-tag --title "Typing Assistant $RELEASE_TAG" "${notes_args[@]}" -- "$RELEASE_TAG" release/*

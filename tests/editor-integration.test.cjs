@@ -66,23 +66,34 @@ class ToggleComponent {
     onChange(cb) { this.toggleEl.addEventListener('change', () => cb(this.toggleEl.checked)); return this; }
 }
 class Setting {
-    constructor(el) { this.el = el; }
-    setName() { return this; }
+    constructor(el) {
+        this.settingEl = el.createDiv({ cls: 'setting-item' });
+        this.nameEl = this.settingEl.createDiv({ cls: 'setting-item-name' });
+        this.controlEl = this.settingEl.createDiv({ cls: 'setting-item-control' });
+    }
+    setName(value) { this.nameEl.textContent = value; return this; }
     setDesc() { return this; }
-    addToggle(fn) { fn(new ToggleComponent(this.el)); return this; }
+    setHeading() { this.settingEl.classList.add('setting-item-heading'); return this; }
+    addToggle(fn) { fn(new ToggleComponent(this.controlEl)); return this; }
     addText(fn) {
-        const inputEl = this.el.createEl('input');
+        const inputEl = this.controlEl.createEl('input');
         const text = { inputEl, setValue(v) { inputEl.value = v; return text; }, onChange(cb) { inputEl.addEventListener('input', () => cb(inputEl.value)); return text; } };
         fn(text); return this;
     }
     addButton(fn) {
-        const el = this.el.createEl('button');
+        const el = this.controlEl.createEl('button');
         const b = { setButtonText(v) { el.textContent = v; return b; }, setCta() { return b; }, onClick(cb) { el.onclick = cb; return b; } };
         fn(b); return this;
     }
 }
 class PluginSettingTab {
     constructor(app) { this.app = app; this.containerEl = element('div'); }
+}
+class SettingPage {
+    constructor() {
+        this.titlebarEl = element('div');
+        this.containerEl = element('div');
+    }
 }
 const obsidian = { Plugin: class {}, Platform: { isMobile: false }, getLanguage: () => 'zh', editorInfoField, editorViewField: editorInfoField, editorLivePreviewField, Menu, Modal, Setting, ToggleComponent, PluginSettingTab, Notice: class { constructor(text) { notices.push(text); } }, setIcon() {}, request: () => new Promise(resolve => requests.push(resolve)) };
 const cache = new Map();
@@ -98,11 +109,12 @@ const { createEditorExtension } = load('src/editor/controller');
 const { normalizeCommandOrder } = load('src/command-order');
 const { ExampleSettingTab } = load('src/components/plugin-setting');
 const { validLink } = load('src/components/link-input-modal');
-const { generateBookMark } = load('src/util/link-bookmark');
+const { generateBookMark: renderBookMark } = load('src/util/link-bookmark');
+const generateBookMark = (source, doc) => renderBookMark(source, doc.createElement('div'));
 const controllers = [];
 function editor(doc = '') {
     const mode = new Compartment(), instances = new Set();
-    const settings = { nonEmptyLineDisabled: false, disableSelectionMenu: false, customCommands: [], ...normalizeCommandOrder({}) };
+    const settings = { nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false, customCommands: [], ...normalizeCommandOrder({}) };
     const plugin = createEditorExtension({}, () => settings, instances);
     const view = new EditorView({ parent: document.body, state: EditorState.create({ doc, extensions: [EditorState.allowMultipleSelections.of(true), history(), editorInfoField, mode.of(editorLivePreviewField), Prec.high(keymap.of(defaultKeymap)), plugin] }) });
     view.coordsAtPos = () => new dom.window.DOMRect(20, 20, 1, 16);
@@ -155,9 +167,10 @@ test('preferences apply immediately and the command manager preserves global ord
     const tab = new ExampleSettingTab({}, { settings, async saveSettings() { saves++; } });
     const page = document.body.appendChild(tab.containerEl);
     ctx.after(() => { tab.hide(); page.remove(); });
+    assert.deepEqual(tab.getSettingDefinitions(), []);
     tab.display();
     const support = page.querySelector('.ta-settings-support');
-    assert.equal(support.querySelector('h3').textContent, '一起改进');
+    assert.equal(support.querySelector('[role=heading]').textContent, '一起改进');
     assert.equal(support.querySelector('p'), null);
     const [feedback, star] = support.querySelectorAll('a');
     assert.match(feedback.textContent, /建议与反馈/);
@@ -220,6 +233,73 @@ test('preferences apply immediately and the command manager preserves global ord
     page.querySelector('.ta-settings-back').click();
     tab.hide();
     assert.equal(saves, savedBeforeNavigation);
+});
+
+test('searchable settings keep the same values and command manager on newer Obsidian', t => {
+    obsidian.SettingPage = SettingPage;
+    t.after(() => { delete obsidian.SettingPage; });
+    const settings = {
+        nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false,
+        customCommands: [], ...normalizeCommandOrder({}),
+    };
+    const saves = [];
+    const tab = new ExampleSettingTab({}, { settings, async saveSettings() { saves.push({ ...settings }); } });
+    document.body.appendChild(tab.containerEl);
+    t.after(() => tab.containerEl.remove());
+    const [preferences, commands, community] = tab.getSettingDefinitions();
+    assert.equal(preferences.items.length, 3);
+    assert(preferences.items.every(item => item.name && item.desc));
+    assert.equal(tab.containerEl.childElementCount, 0);
+    for (const definition of preferences.items) {
+        const row = new Setting(tab.containerEl);
+        definition.render(row);
+        row.controlEl.querySelector('input').click();
+    }
+    assert.deepEqual([settings.nonEmptyLineDisabled, settings.showPlaceholder, settings.disableSelectionMenu], [true, false, true]);
+    assert.equal(saves.length, 3);
+    const nativePage = commands.page();
+    const container = document.body.appendChild(nativePage.containerEl);
+    t.after(() => { nativePage.hide(); container.remove(); });
+    assert.equal(commands.name, '命令菜单');
+    let nativeBack = 0;
+    nativePage.titlebarEl.createEl('button', { cls: 'setting-page-back-button' }).onclick = () => { nativeBack++; };
+    nativePage.display();
+    const list = container.querySelector('.ta-command-settings-list');
+    assert.deepEqual([...list.children].map(row => row.dataset.cmd), settings.commandOrder);
+    assert(container.querySelector('.ta-add-custom-command'));
+    assert.equal(container.querySelector('.ta-settings-back'), null);
+    const search = container.querySelector('.ta-settings-search');
+    const escape = () => search.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
+    search.value = 'no matching command';
+    escape();
+    assert.equal(search.value, '');
+    assert.equal(nativeBack, 0);
+    escape();
+    assert.equal(nativeBack, 1);
+    assert.equal(community.items[0].searchable, false);
+    nativePage.hide();
+    assert.equal(Sortable.get(list), null);
+});
+
+test('the empty line hint follows the cursor and applies preferences per editor', () => {
+    const { view, controller, settings } = editor('正文\n\n其他');
+    const hintLine = () => view.contentDOM.querySelector('.ta-empty-line');
+    assert.equal(hintLine(), null);
+    select(view, 3, 3);
+    assert(hintLine()?.matches('.cm-line'));
+    assert(view.scrollDOM.classList.contains('ta-show-empty-hint'));
+    settings.showPlaceholder = false;
+    controller.refresh();
+    assert(!view.scrollDOM.classList.contains('ta-show-empty-hint'));
+    settings.showPlaceholder = true;
+    controller.refresh();
+    assert(view.scrollDOM.classList.contains('ta-show-empty-hint'));
+    type(view, 'a');
+    assert.equal(hintLine(), null);
+    assert(undo(view));
+    assert(hintLine());
+    select(view, 4, 4);
+    assert.equal(hintLine(), null);
 });
 
 test('the command manager persists custom commands and reuses their ordering and visibility', async ctx => {
@@ -1077,12 +1157,11 @@ test('English host locale renders English menus, formatting buttons, dialogs and
 
 test('Obsidian language preference takes precedence, with English fallback and legacy storage support', t => {
     const getLanguage = obsidian.getLanguage;
-    const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: key => key === 'language' ? 'zh' : null } });
+    const originalStorage = Object.getOwnPropertyDescriptor(window, 'localStorage');
+    Object.defineProperty(window, 'localStorage', { configurable: true, value: { getItem: key => key === 'language' ? 'zh' : null } });
     t.after(() => {
         obsidian.getLanguage = getLanguage;
-        if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
-        else delete globalThis.localStorage;
+        Object.defineProperty(window, 'localStorage', originalStorage);
     });
     const { t: translate, commandLabel } = load('src/i18n');
     obsidian.getLanguage = () => 'en';
@@ -1094,7 +1173,7 @@ test('Obsidian language preference takes precedence, with English fallback and l
     assert.equal(commandLabel('insert-todo-callout'), '待办提示块');
     delete obsidian.getLanguage;
     assert.equal(translate('commandsMenu'), '命令菜单');
-    Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('Storage unavailable'); } });
+    Object.defineProperty(window, 'localStorage', { configurable: true, get() { throw new Error('Storage unavailable'); } });
     assert.equal(translate('commandsMenu'), 'Commands Menu');
 });
 

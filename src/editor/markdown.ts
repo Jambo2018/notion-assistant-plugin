@@ -347,7 +347,7 @@ export function convertBlock(text: string, from: number, to: number, target: Blo
 }
 export interface Trigger { from: number; to: number; query: string }
 function slashContinuesPath(before: string) {
-    const token = /[^\s<>()\[\]{}"'`，。！？；：、]+$/.exec(before)?.[0] ?? '';
+    const token = /[^\s<>()[\]{}"'`，。！？；：、]+$/.exec(before)?.[0] ?? '';
     return /[\\/]/.test(token)
         || /^(?:\.{1,2}|~|[a-z]:|(?:https?|ftp|file|obsidian):|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?)$/i.test(token);
 }
@@ -416,7 +416,7 @@ function listMarker(text: string) {
 function preservesFollowingNumbers(text: string, item: SyntaxNode | undefined, marker: string | undefined) {
     const list = item?.parent;
     const next = item?.nextSibling;
-    if (list?.name !== 'OrderedList' || !next || marker === listMarker(lineRange(text, item!.from).text)) return true;
+    if (!item || list?.name !== 'OrderedList' || !next || marker === listMarker(lineRange(text, item.from).text)) return true;
     const number = (node: SyntaxNode) => Number(/^\s*(\d+)/.exec(lineRange(text, node.from).text)?.[1]);
     let expected = number(list.firstChild!);
     for (let sibling = list.firstChild; sibling && sibling.from < next.from; sibling = sibling.nextSibling) expected++;
@@ -658,7 +658,7 @@ export function markdownLink(text: string, from: number, to: number) {
     let result: { from: number; to: number; label: string; url: string } | undefined;
     tree(text).iterate({ enter(n) {
         if (n.name !== 'Link' || n.from > from || n.to < to) return;
-        const raw = text.slice(n.from, n.to), m = /^\[([^\[\]\n]+)\]\(([^\s()]+)\)$/.exec(raw);
+        const raw = text.slice(n.from, n.to), m = /^\[([^[\]\n]+)\]\(([^\s()]+)\)$/.exec(raw);
         if (m) result = { from: n.from, to: n.to, label: m[1], url: m[2] };
     } });
     return result;

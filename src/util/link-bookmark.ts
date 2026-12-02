@@ -20,20 +20,19 @@ export function bookmarkImageUrl(value: string, page?: URL): string | undefined 
 	return webUrl(url, page)?.href;
 }
 
-export function generateBookMark(content: string, document: Document): HTMLDivElement {
+export function generateBookMark(content: string, parent: HTMLElement): HTMLDivElement {
 	const fields = new Map<string, string>();
 	for (const line of content.split(/\r?\n/)) {
 		const separator = line.indexOf(":");
 		if (separator > 0) fields.set(line.slice(0, separator).trim(), line.slice(separator + 1));
 	}
 
-	const card = document.createElement("div");
-	card.className = "ta-bookmark";
+	const card = parent.createDiv({ cls: "ta-bookmark" });
 	const url = fields.get("url") ?? "";
 	const page = bookmarkPageUrl(url);
 	if (page) {
 		card.classList.add("is-clickable");
-		card.onclick = () => document.defaultView?.open(page.href, "_blank", "noopener,noreferrer");
+		card.onclick = () => card.ownerDocument.defaultView?.open(page.href, "_blank", "noopener,noreferrer");
 	}
 
 	const body = card.createDiv({ cls: "ta-bookmark-content" });

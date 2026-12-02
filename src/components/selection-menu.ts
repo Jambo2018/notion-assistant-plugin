@@ -29,8 +29,10 @@ export class SelectionBtns {
     readonly menu: HTMLDivElement;
     readonly submenu: HTMLDivElement;
     private typeButton?: HTMLButtonElement;
-    private submenuCloseTimer?: ReturnType<typeof setTimeout>;
+    private readonly hostWindow: Window;
+    private submenuCloseTimer?: number;
     constructor(parent: HTMLElement, private action: (action: Format | 'link' | BlockType, block: boolean) => void, private close: () => void, private layout: () => void, onBlur: () => void) {
+        this.hostWindow = parent.ownerDocument.defaultView ?? window;
         this.menu = parent.createDiv({ cls: 'ta-panel ta-selection', attr: { role: 'toolbar', 'aria-label': t('selectionToolbar') } });
         this.submenu = parent.createDiv({ cls: 'ta-panel ta-block-options', attr: { id: `ta-block-menu-${++menuId}`, role: 'menu', 'aria-label': t('convertBlockType') } });
         this.submenu.addEventListener('pointerenter', () => this.cancelSubmenuClose());
@@ -140,26 +142,30 @@ export class SelectionBtns {
     private scheduleSubmenuClose(event: PointerEvent) {
         if (event.pointerType === 'touch' || this.submenu.hidden) return;
         this.cancelSubmenuClose();
-        this.submenuCloseTimer = setTimeout(() => {
+        this.submenuCloseTimer = this.hostWindow.setTimeout(() => {
             this.submenuCloseTimer = undefined;
             if (!this.submenu.contains(this.submenu.ownerDocument.activeElement)) this.dismissSubmenu();
         }, SUBMENU_CLOSE_DELAY_MS);
     }
     private cancelSubmenuClose() {
-        clearTimeout(this.submenuCloseTimer);
+        this.hostWindow.clearTimeout(this.submenuCloseTimer);
         this.submenuCloseTimer = undefined;
     }
     dismissSubmenu(focus = false) {
         this.cancelSubmenuClose();
         const wasOpen = !this.submenu.hidden;
         this.submenu.hidden = true;
+        delete this.menu.dataset.submenuSide;
         this.typeButton?.setAttribute('aria-expanded', 'false');
         if (wasOpen && focus) this.typeButton?.focus({ preventScroll: true });
         return wasOpen;
     }
     place(rect: { top: number; bottom: number; left: number }, viewport: DOMRect) {
         placePanel(this.menu, rect, viewport, true);
-        if (!this.submenu.hidden) placeBlockMenu(this.submenu, this.menu.getBoundingClientRect(), viewport);
+        if (!this.submenu.hidden) {
+            placeBlockMenu(this.submenu, this.menu.getBoundingClientRect(), viewport);
+            this.menu.dataset.submenuSide = this.submenu.dataset.side;
+        }
     }
     contains(node: Node | null) { return this.menu.contains(node) || this.submenu.contains(node); }
     hide() { this.menu.hidden = true; this.dismissSubmenu(); }

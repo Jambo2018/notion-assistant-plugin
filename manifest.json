@@ -3,7 +3,7 @@
 	"name": "Typing Assistant",
 	"version": "0.3.3",
 	"minAppVersion": "0.15.0",
-	"description": "Support multiple shortcut menus to improve input efficiency",
+	"description": "Insert Markdown blocks and reusable text with slash commands, or format selections with a floating toolbar.",
 	"author": "Jambo",
 	"authorUrl": "https://github.com/Jambo2018",
 	"isDesktopOnly": false

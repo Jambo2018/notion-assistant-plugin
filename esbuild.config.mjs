@@ -1,6 +1,6 @@
 import esbuild from "esbuild";
 import process from "process";
-import builtins from "builtin-modules";
+import { builtinModules } from "node:module";
 import { promises as fs } from "fs";
 import path from "path";
 
@@ -62,7 +62,8 @@ const context = await esbuild.context({
 		"@codemirror/view",
 		// Bundle the standalone Markdown parser with its matching Lezer runtime.
 		// CodeMirror state/view/commands above remain supplied by Obsidian.
-		...builtins],
+		"node:*",
+		...builtinModules],
 	format: "cjs",
 	target: "es2018",
 	logLevel: "info",

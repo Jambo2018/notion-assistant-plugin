@@ -1,4 +1,4 @@
-import { addIcon, request } from "obsidian";
+import { request } from "obsidian";
 import { bookmarkImageUrl, bookmarkPageUrl } from "./link-bookmark";
 export * from './cmd-generate';
 export * from "./link-bookmark";
@@ -47,19 +47,3 @@ export const linkParse = async (link: string): Promise<LinkResult> => {
 		return result;
 	}
 };
-
-export const loadIcons = (icons: Record<string, string>): void => {
-	for (const key in icons) {
-		addIcon(key, icons[key])
-	}
-}
-
-
-export const isLineEdit = (el: any) => {
-	return !!(el as any)?.querySelector(".cm-active:not(.HyperMD-codeblock)");
-}
-
-export const isLineSelect = (el: any) => {
-	const arr = Array.from(el.classList);
-	return !(arr.find(e => (e as string).endsWith('codeblock') || (e as string).endsWith('inline-title')));
-}
