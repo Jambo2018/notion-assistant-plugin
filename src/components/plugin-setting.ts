@@ -227,13 +227,13 @@ export class ExampleSettingTab extends PluginSettingTab {
                 const actions = row.createDiv({ cls: 'ta-custom-command-row-actions' });
                 const label = t('editCustomCommand', { command: name });
                 edit = actions.createEl('button', {
-                    cls: 'ta-edit-custom-command', attr: { type: 'button', title: label, 'aria-label': label },
+                    cls: 'ta-edit-custom-command', attr: { type: 'button', 'aria-label': label },
                 });
                 icon(edit.createSpan(), 'pencil', '✎');
                 edit.onclick = () => this.openCustomCommand(page, reopen, command);
                 const deleteLabel = t('deleteNamedCustomCommand', { command: name });
                 const remove = actions.createEl('button', {
-                    cls: 'ta-delete-custom-command', attr: { type: 'button', title: deleteLabel, 'aria-label': deleteLabel },
+                    cls: 'ta-delete-custom-command', attr: { type: 'button', 'aria-label': deleteLabel },
                 });
                 icon(remove.createSpan(), 'trash-2', '×');
                 remove.onclick = () => new DeleteCustomCommandModal(this.app, name, () => this.saveCustomCommand(command.id), () => reopen('add')).open();
@@ -242,7 +242,7 @@ export class ExampleSettingTab extends PluginSettingTab {
             const moveButton = (direction: 'up' | 'down') => {
                 const upwards = direction === 'up';
                 const label = t(upwards ? 'moveUp' : 'moveDown', { command: name });
-                const button = moves.createEl('button', { attr: { type: 'button', title: label, 'aria-label': label } });
+                const button = moves.createEl('button', { attr: { type: 'button', 'aria-label': label } });
                 icon(button.createSpan(), 'arrow-' + direction, upwards ? '↑' : '↓');
                 button.onclick = () => {
                     const neighbor = upwards ? row.previousElementSibling : row.nextElementSibling;
@@ -259,9 +259,6 @@ export class ExampleSettingTab extends PluginSettingTab {
             const up = moveButton('up');
             const down = moveButton('down');
             const toggle = new ToggleComponent(row);
-            const tooltip = t('showInInitialMenu');
-            if (typeof toggle.setTooltip === 'function') toggle.setTooltip(tooltip);
-            else toggle.toggleEl.title = tooltip;
             toggle.setValue(visible.has(cmd)).onChange(value => {
                 if (!value && visible.has(cmd) && visible.size <= MIN_VISIBLE_COMMANDS) {
                     toggle.setValue(true);

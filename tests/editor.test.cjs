@@ -281,6 +281,69 @@ test('ambiguous or partial structures are rejected, ordinary Markdown link targe
     assert.deepEqual(md.markdownLink('[甲](https://example.com)', 1, 2), { from: 0, to: 24, label: '甲', url: 'https://example.com' });
     assert.equal(md.markdownLink('[甲][ref]', 1, 2), undefined);
 });
+
+test('inline formats round-trip without changing multiline paragraphs, list structure or heading markers', () => {
+    const formats = [
+        ['bold', '**complete**'], ['italic', '*complete*'], ['strike', '~~complete~~'],
+        ['code', '`complete`'], ['highlight', '==complete=='], ['underline', '<u>complete</u>'], ['math', '$complete$'],
+    ];
+    for (const source of [
+        'Intro complete.  \nNext line',
+        'Intro\ncomplete in a continuation',
+        '- Parent complete\n\n  Continuation\n  - Child\n- Neighbor',
+        '- Parent\n\n  Continuation complete\n  - Child\n- Neighbor',
+        '7. [x] Task complete\n   - Child\n8. Neighbor',
+        '# Heading complete',
+        '## Heading complete ##\n\nBody',
+        'Heading complete\n---\n\nBody',
+    ]) {
+        const from = source.indexOf('complete'), to = from + 'complete'.length;
+        for (const [format, wrapped] of formats) {
+            const label = `${format}: ${source}`;
+            const edit = md.toggleFormat(source, from, to, format);
+            assert(edit, label);
+            const formatted = apply(source, edit);
+            assert.equal(formatted, source.slice(0, from) + wrapped + source.slice(to), label);
+            assert.equal(md.formatState(formatted, edit.anchor, edit.head, format), 'on', label);
+            assert.equal(apply(formatted, md.toggleFormat(formatted, edit.anchor, edit.head, format)), source, label);
+        }
+
+        const url = 'https://example.com/#section';
+        const link = md.selectionLink(source, from, to);
+        assert(link, source);
+        const edit = md.editSelectionLink(source, link, url);
+        const linked = apply(source, edit);
+        assert.equal(linked, source.slice(0, from) + `[complete](${url})` + source.slice(to));
+        assert.equal(md.selectionLink(linked, edit.anchor, edit.head)?.url, url);
+    }
+});
+
+test('inline formats still reject protected blocks, cross-line selections and structural markers', () => {
+    for (const [source, selection] of [
+        ['First line\nNext line', 'line\nNext'],
+        ['> Quote complete\nlazy continuation', 'complete'],
+        ['| Header |\n| --- |\n| complete |', 'complete'],
+        ['```\ncomplete\n```', 'complete'],
+        ['    complete', 'complete'],
+        ['<div>complete</div>', 'complete'],
+        ['---\nkey: complete\n---', 'complete'],
+        ['$$\ncomplete\n$$', 'complete'],
+        ['# Heading #', '#'],
+        ['# Heading #', 'Heading #'],
+        ['- [x] Task', '[x]'],
+        ['Heading\n---', '---'],
+        ['- Parent\n  - Child', '- Child'],
+    ]) {
+        const from = source.indexOf(selection), to = from + selection.length;
+        for (const format of ['bold', 'italic', 'strike', 'code', 'highlight', 'underline', 'math']) {
+            assert.equal(md.toggleFormat(source, from, to, format), null, `${format}: ${source}`);
+        }
+        assert.equal(md.selectionLink(source, from, to), null, source);
+    }
+    assert.equal(md.selectionLink('An !image word', 4, 9), null);
+    assert.equal(md.selectionLink('[label](https://example.com)', 1, 6)?.url, 'https://example.com');
+});
+
 test('code and highlight roundtrip without removing text', () => {
     for (const format of ['code', 'highlight']) {
         const result = apply('文本', md.toggleFormat('文本', 0, 2, format));

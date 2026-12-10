@@ -843,7 +843,9 @@ test('nested conversion options skip unsafe targets and choosing a type refreshe
     const toolbar = controller.selection;
     toolbar.menu.querySelector('.ta-block-button').click();
     assert(!toolbar.submenu.querySelector('[aria-label="标题 1"]').disabled);
-    assert(toolbar.submenu.querySelector('[aria-label="普通文本"]').disabled);
+    const plain = toolbar.submenu.querySelector('[aria-label="普通文本 · 当前块暂不支持此转换"]');
+    assert(plain.disabled);
+    assert(!plain.hasAttribute('title'));
     assert.equal(document.activeElement.getAttribute('aria-label'), '项目符号列表');
     document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
     assert.equal(document.activeElement.getAttribute('aria-label'), '标题 1');
@@ -954,6 +956,37 @@ test('existing Markdown links edit destination and cancellation never edits or a
     assert(undo(view)); assert.equal(text(view), '[内容](https://old.example)');
     select(view, 1, 3); controller.selection.menu.querySelector('[aria-label="链接"]').click(); modals.at(-1).close();
     assert.equal(text(view), '[内容](https://old.example)'); assert.equal(undo(view), false);
+});
+
+test('single-line selections in multiline paragraphs support all formatting actions and preserve the other lines', () => {
+    const source = 'Omnivore is a complete, open source solution.  \nWe built Omnivore to read more.';
+    const from = source.indexOf('complete'), to = from + 'complete'.length;
+    const { view, controller } = editor(source);
+    const menu = controller.selection.menu;
+    for (const [label, wrapped] of [
+        ['高亮', '==complete=='], ['加粗', '**complete**'], ['斜体', '*complete*'], ['下划线', '<u>complete</u>'],
+        ['删除线', '~~complete~~'], ['行内代码', '`complete`'], ['行内公式', '$complete$'],
+        ['链接', '[complete](https://example.com)'],
+    ]) {
+        select(view, from, to);
+        const button = menu.querySelector(`[aria-label="${label}"]`);
+        assert(button && !button.disabled, label);
+        assert(!button.hasAttribute('title'), label);
+        button.click();
+        if (label === '链接') submit('https://example.com');
+        assert.equal(text(view), source.slice(0, from) + wrapped + source.slice(to), label);
+        assert.equal(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to), 'complete', label);
+        assert(undo(view), label);
+        assert.equal(text(view), source, label);
+        assert.equal(view.state.selection.main.from, from);
+        assert.equal(view.state.selection.main.to, to);
+    }
+
+    select(view, from, source.indexOf('built') + 5);
+    const formats = [...menu.querySelectorAll('.ta-format-button')];
+    assert.equal(formats.length, 8);
+    assert(formats.every(button => button.disabled && !button.hasAttribute('title')));
+    assert.equal(formats[1].getAttribute('aria-label'), '加粗（此选区暂不支持）');
 });
 test('bookmark cancellation and stale async document never mutate either file; valid original target commits atomically', async () => {
     const { view, controller } = editor('/bookmark'); select(view, 9, 9);
@@ -1105,7 +1138,7 @@ test('restored format buttons keep focus and selection, show active state, toggl
 test('restored buttons are disabled for partial formatted selections and do not write into another editor', () => {
     const a = editor('前文 $x+y$ 后文'), b = editor('另一个笔记');
     a.view.focus(); select(a.view, 4, 5);
-    const math = a.controller.selection.menu.querySelector('[aria-label="行内公式"]');
+    const math = a.controller.selection.menu.querySelector('[aria-label="行内公式（此选区暂不支持）"]');
     assert.equal(math.getAttribute('aria-pressed'), 'true'); assert(math.disabled);
     math.click(); assert.equal(text(a.view), '前文 $x+y$ 后文');
     select(a.view, 4, 7);

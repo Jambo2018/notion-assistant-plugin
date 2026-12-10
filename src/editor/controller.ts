@@ -11,7 +11,7 @@ import type { ExamplePluginSettings, CMD_TYPE } from '../components/plugin-setti
 import { isCustomCommandId } from '../custom-command';
 import { CMD_CONFIG } from '../constants';
 import { activeLocale, commandLabel, t } from '../i18n';
-import { blockAt, blockCommands, blockConversionOptions, BlockType, convertBlock, Edit, Format, formatState, inlineSafe, lineRange, markdownLink, SlashAction, slashHasContent, slashTextEdit, slashTrigger, toggleFormat, toggleUnderline, Trigger } from './markdown';
+import { blockAt, blockCommands, blockConversionOptions, BlockType, convertBlock, Edit, editSelectionLink, Format, formatState, lineRange, selectionLink, SlashAction, slashHasContent, slashTextEdit, slashTrigger, toggleFormat, toggleUnderline, Trigger } from './markdown';
 import { bookmarkTemplate, insertEdit } from './commands';
 import { searchCommands } from './search';
 import { linkParse } from '../util/util';
@@ -190,9 +190,10 @@ export class EditorController {
         const conversion = blockConversionOptions(text, from, to);
         const formats = {} as SelectionModel['formats'];
         for (const f of ['bold', 'italic', 'strike', 'code', 'highlight', 'underline', 'math'] as Format[]) formats[f] = { state: formatState(text, from, to, f), enabled: !!toggleFormat(text, from, to, f) };
+        const link = selectionLink(text, from, to);
         return { blockType: conversion.type,
             reason: conversion.reason && t(conversion.reason), targets: conversion.targets, formats,
-            link: { state: markdownLink(text, from, to) ? 'on' : 'off', enabled: !!markdownLink(text, from, to) || inlineSafe(text, from, to) && !/[[\]\\]/.test(text.slice(from, to)) } };
+            link: { state: link?.url !== undefined ? 'on' : 'off', enabled: !!link } };
     }
     private snapshot() {
         const state = this.view.state, path = this.info()?.file?.path, range = state.selection.main;
@@ -214,17 +215,19 @@ export class EditorController {
     }
     convert(target: BlockType) { this.selectionAction(target, true); }
     private link() {
-        const { from, to } = this.view.state.selection.main, text = this.text(), old = markdownLink(text, from, to), valid = this.snapshot();
-        if (!old && (!inlineSafe(text, from, to) || /[[\]\\]/.test(text.slice(from, to)))) return;
+        const { from, to } = this.view.state.selection.main, text = this.text();
+        const target = selectionLink(text, from, to);
+        if (!target) return;
+        const valid = this.snapshot();
         this.close();
         const finish = () => { this.modal = undefined; if (!this.destroyed) this.view.focus(); };
         this.modal = new InsertLinkModal(this.app, url => {
             finish();
             if (!valid()) { new Notice(t('linkTargetChanged')); return; }
-            const start = old?.from ?? from, end = old?.to ?? to, label = old?.label ?? text.slice(from, to);
-            const insert = `[${label}](${url})`;
-            this.apply({ from: start, to: end, insert, anchor: start + 1, head: start + 1 + label.length });
-        }, { initial: old?.url, onCancel: finish });
+            const edit = editSelectionLink(text, target, url);
+            if (edit) this.apply(edit);
+            else new Notice(t('selectionUnsupported'));
+        }, { initial: target.url, onCancel: finish });
         this.modal.open();
     }
     private bookmark(trigger?: Trigger) {

@@ -45,7 +45,8 @@ Typing Assistant 为 Obsidian 带来两种受 Notion 启发的编辑方式。在
 
 在 `src/i18n/` 下新建一个使用 `LocaleCatalog` 类型的语言文件，可以参考 `fr.ts`。翻译界面文案和命令名称，保留 `{command}` 等占位符，并按需在 `searchAliases` 中加入常用搜索词。在 `src/i18n/locales.ts` 注册语言和地区别名，然后运行 `yarn test` 和 `yarn build`。
 
-## 0.3.3 更新内容
+## 0.3.4 更新内容
 
-- 可将重复使用的文本保存为斜杠命令。执行后替换斜杠查询，一次撤销即可恢复。
-- 设置页底部可前往 GitHub 分享使用建议、反馈问题，或给项目点个 Star。
+- 在多行 Markdown 段落、列表项或标题中，选中同一源码行内的文字即可应用行内格式。
+- Obsidian 1.13 及以上可通过全局设置搜索找到 Typing Assistant 的编辑偏好。
+- 修复旧版宿主的空行提示、链接弹窗样式和转换子菜单箭头。工具栏按钮只显示一条悬停提示。
