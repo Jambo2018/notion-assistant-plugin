@@ -29,8 +29,10 @@ export class SelectionBtns {
     readonly menu: HTMLDivElement;
     readonly submenu: HTMLDivElement;
     private typeButton?: HTMLButtonElement;
-    private submenuCloseTimer?: ReturnType<typeof setTimeout>;
+    private readonly hostWindow: Window;
+    private submenuCloseTimer?: number;
     constructor(parent: HTMLElement, private action: (action: Format | 'link' | BlockType, block: boolean) => void, private close: () => void, private layout: () => void, onBlur: () => void) {
+        this.hostWindow = parent.ownerDocument.defaultView ?? window;
         this.menu = parent.createDiv({ cls: 'ta-panel ta-selection', attr: { role: 'toolbar', 'aria-label': t('selectionToolbar') } });
         this.submenu = parent.createDiv({ cls: 'ta-panel ta-block-options', attr: { id: `ta-block-menu-${++menuId}`, role: 'menu', 'aria-label': t('convertBlockType') } });
         this.submenu.addEventListener('pointerenter', () => this.cancelSubmenuClose());
@@ -78,13 +80,12 @@ export class SelectionBtns {
         this.dismissSubmenu();
         this.menu.empty(); this.submenu.empty();
         const typeButton = this.typeButton = this.menu.createEl('button', { cls: 'ta-block-button', attr: {
-            type: 'button', 'aria-label': t('convertBlockType'), 'aria-haspopup': 'menu', 'aria-controls': this.submenu.id, 'aria-expanded': 'false',
+            type: 'button', 'aria-label': model.reason ?? t('convertBlockType'), 'aria-haspopup': 'menu', 'aria-controls': this.submenu.id, 'aria-expanded': 'false',
         } });
         icon(typeButton.createSpan({ cls: 'ta-icon' }), model.blockType, 'T');
         typeButton.createSpan({ cls: 'ta-block-label', text: model.reason ? t('unsupportedBlockType') : blockLabel(model.blockType) });
         icon(typeButton.createSpan({ cls: 'ta-icon ta-chevron' }), 'chevron-right', '›');
         typeButton.disabled = !!model.reason;
-        typeButton.title = model.reason ?? t('convertBlockType');
         const explanation = this.menu.createDiv({ cls: 'ta-selection-hint', text: model.reason ?? '' });
         explanation.hidden = !model.reason;
         typeButton.addEventListener('click', e => this.openSubmenu(e.detail === 0));
@@ -93,11 +94,12 @@ export class SelectionBtns {
         for (const type of blockTypes) {
             const current = type === model.blockType;
             const label = blockLabel(type);
+            const enabled = model.targets.includes(type);
             const button = this.submenu.createEl('button', { cls: 'ta-block-option', attr: {
-                type: 'button', role: 'menuitemradio', tabindex: '-1', 'aria-label': label, 'aria-checked': String(current),
+                type: 'button', role: 'menuitemradio', tabindex: '-1',
+                'aria-label': enabled ? label : `${label} · ${t('unsupportedConversion')}`, 'aria-checked': String(current),
             } });
-            button.disabled = !model.targets.includes(type);
-            button.title = button.disabled ? t('unsupportedConversion') : label;
+            button.disabled = !enabled;
             icon(button.createSpan({ cls: 'ta-icon' }), type, type.startsWith('heading') ? `H${type.slice(-1)}` : 'T');
             button.createSpan({ cls: 'ta-block-label', text: label });
             if (current) icon(button.createSpan({ cls: 'ta-icon ta-block-check' }), 'check', '✓');
@@ -113,10 +115,11 @@ export class SelectionBtns {
             for (const a of actions) {
                 const label = t(a.id);
                 const value = a.id === 'link' ? model.link : model.formats[a.id];
-                const button = row.createEl('button', { cls: 'ta-format-button', attr: { type: 'button', 'aria-label': label, 'aria-pressed': value.state === 'mixed' ? 'mixed' : String(value.state === 'on') } });
-                button.disabled = !value.enabled;
-                button.title = !value.enabled ? t('disabledFormat', { format: label })
+                // Obsidian uses aria-label for hover tips. A title would add a second one.
+                const tooltip = !value.enabled ? t('disabledFormat', { format: label })
                     : value.state === 'mixed' ? t('mixedFormat', { format: label }) : label;
+                const button = row.createEl('button', { cls: 'ta-format-button', attr: { type: 'button', 'aria-label': tooltip, 'aria-pressed': value.state === 'mixed' ? 'mixed' : String(value.state === 'on') } });
+                button.disabled = !value.enabled;
                 icon(button.createSpan({ cls: 'ta-icon' }), a.icon, label.slice(0, 1));
                 button.addEventListener('click', () => this.action(a.id, false));
             }
@@ -140,26 +143,30 @@ export class SelectionBtns {
     private scheduleSubmenuClose(event: PointerEvent) {
         if (event.pointerType === 'touch' || this.submenu.hidden) return;
         this.cancelSubmenuClose();
-        this.submenuCloseTimer = setTimeout(() => {
+        this.submenuCloseTimer = this.hostWindow.setTimeout(() => {
             this.submenuCloseTimer = undefined;
             if (!this.submenu.contains(this.submenu.ownerDocument.activeElement)) this.dismissSubmenu();
         }, SUBMENU_CLOSE_DELAY_MS);
     }
     private cancelSubmenuClose() {
-        clearTimeout(this.submenuCloseTimer);
+        this.hostWindow.clearTimeout(this.submenuCloseTimer);
         this.submenuCloseTimer = undefined;
     }
     dismissSubmenu(focus = false) {
         this.cancelSubmenuClose();
         const wasOpen = !this.submenu.hidden;
         this.submenu.hidden = true;
+        delete this.menu.dataset.submenuSide;
         this.typeButton?.setAttribute('aria-expanded', 'false');
         if (wasOpen && focus) this.typeButton?.focus({ preventScroll: true });
         return wasOpen;
     }
     place(rect: { top: number; bottom: number; left: number }, viewport: DOMRect) {
         placePanel(this.menu, rect, viewport, true);
-        if (!this.submenu.hidden) placeBlockMenu(this.submenu, this.menu.getBoundingClientRect(), viewport);
+        if (!this.submenu.hidden) {
+            placeBlockMenu(this.submenu, this.menu.getBoundingClientRect(), viewport);
+            this.menu.dataset.submenuSide = this.submenu.dataset.side;
+        }
     }
     contains(node: Node | null) { return this.menu.contains(node) || this.submenu.contains(node); }
     hide() { this.menu.hidden = true; this.dismissSubmenu(); }

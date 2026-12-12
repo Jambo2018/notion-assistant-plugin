@@ -46,7 +46,8 @@ The plugin follows Obsidian’s interface language. It supports English, Simplif
 
 Add a typed `LocaleCatalog` in `src/i18n/` using an existing locale such as `fr.ts` as a template. Translate the messages and command names, keep placeholders such as `{command}` intact, and add common search terms in `searchAliases` as needed. Register the catalog and any regional aliases in `src/i18n/locales.ts`, then run `yarn test` and `yarn build`.
 
-## What's new in 0.3.3
+## What's new in 0.3.4
 
-- Add reusable text snippets to the slash menu. Inserting a snippet replaces the slash query and can be undone in one step.
-- Use the links at the bottom of settings to share ideas, report issues, or star the repository on GitHub.
+- Format a word or phrase on a single source line within a multiline Markdown paragraph, list item, or heading.
+- Find Typing Assistant preferences in Obsidian's global settings search on 1.13 and later.
+- Restore the blank-line hint, link dialog styling, and conversion submenu arrow on older versions. Toolbar buttons show a single hover tip.

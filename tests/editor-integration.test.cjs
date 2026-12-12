@@ -66,23 +66,34 @@ class ToggleComponent {
     onChange(cb) { this.toggleEl.addEventListener('change', () => cb(this.toggleEl.checked)); return this; }
 }
 class Setting {
-    constructor(el) { this.el = el; }
-    setName() { return this; }
+    constructor(el) {
+        this.settingEl = el.createDiv({ cls: 'setting-item' });
+        this.nameEl = this.settingEl.createDiv({ cls: 'setting-item-name' });
+        this.controlEl = this.settingEl.createDiv({ cls: 'setting-item-control' });
+    }
+    setName(value) { this.nameEl.textContent = value; return this; }
     setDesc() { return this; }
-    addToggle(fn) { fn(new ToggleComponent(this.el)); return this; }
+    setHeading() { this.settingEl.classList.add('setting-item-heading'); return this; }
+    addToggle(fn) { fn(new ToggleComponent(this.controlEl)); return this; }
     addText(fn) {
-        const inputEl = this.el.createEl('input');
+        const inputEl = this.controlEl.createEl('input');
         const text = { inputEl, setValue(v) { inputEl.value = v; return text; }, onChange(cb) { inputEl.addEventListener('input', () => cb(inputEl.value)); return text; } };
         fn(text); return this;
     }
     addButton(fn) {
-        const el = this.el.createEl('button');
+        const el = this.controlEl.createEl('button');
         const b = { setButtonText(v) { el.textContent = v; return b; }, setCta() { return b; }, onClick(cb) { el.onclick = cb; return b; } };
         fn(b); return this;
     }
 }
 class PluginSettingTab {
     constructor(app) { this.app = app; this.containerEl = element('div'); }
+}
+class SettingPage {
+    constructor() {
+        this.titlebarEl = element('div');
+        this.containerEl = element('div');
+    }
 }
 const obsidian = { Plugin: class {}, Platform: { isMobile: false }, getLanguage: () => 'zh', editorInfoField, editorViewField: editorInfoField, editorLivePreviewField, Menu, Modal, Setting, ToggleComponent, PluginSettingTab, Notice: class { constructor(text) { notices.push(text); } }, setIcon() {}, request: () => new Promise(resolve => requests.push(resolve)) };
 const cache = new Map();
@@ -98,10 +109,12 @@ const { createEditorExtension } = load('src/editor/controller');
 const { normalizeCommandOrder } = load('src/command-order');
 const { ExampleSettingTab } = load('src/components/plugin-setting');
 const { validLink } = load('src/components/link-input-modal');
+const { generateBookMark: renderBookMark } = load('src/util/link-bookmark');
+const generateBookMark = (source, doc) => renderBookMark(source, doc.createElement('div'));
 const controllers = [];
 function editor(doc = '') {
     const mode = new Compartment(), instances = new Set();
-    const settings = { nonEmptyLineDisabled: false, disableSelectionMenu: false, customCommands: [], ...normalizeCommandOrder({}) };
+    const settings = { nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false, customCommands: [], ...normalizeCommandOrder({}) };
     const plugin = createEditorExtension({}, () => settings, instances);
     const view = new EditorView({ parent: document.body, state: EditorState.create({ doc, extensions: [EditorState.allowMultipleSelections.of(true), history(), editorInfoField, mode.of(editorLivePreviewField), Prec.high(keymap.of(defaultKeymap)), plugin] }) });
     view.coordsAtPos = () => new dom.window.DOMRect(20, 20, 1, 16);
@@ -161,9 +174,10 @@ test('preferences apply immediately and the command manager preserves global ord
     const tab = new ExampleSettingTab({}, { settings, async saveSettings() { saves++; } });
     const page = document.body.appendChild(tab.containerEl);
     ctx.after(() => { tab.hide(); page.remove(); });
+    assert.deepEqual(tab.getSettingDefinitions(), []);
     tab.display();
     const support = page.querySelector('.ta-settings-support');
-    assert.equal(support.querySelector('h3').textContent, '一起改进');
+    assert.equal(support.querySelector('[role=heading]').textContent, '一起改进');
     assert.equal(support.querySelector('p'), null);
     const [feedback, star] = support.querySelectorAll('a');
     assert.match(feedback.textContent, /建议与反馈/);
@@ -226,6 +240,73 @@ test('preferences apply immediately and the command manager preserves global ord
     page.querySelector('.ta-settings-back').click();
     tab.hide();
     assert.equal(saves, savedBeforeNavigation);
+});
+
+test('searchable settings keep the same values and command manager on newer Obsidian', t => {
+    obsidian.SettingPage = SettingPage;
+    t.after(() => { delete obsidian.SettingPage; });
+    const settings = {
+        nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false,
+        customCommands: [], ...normalizeCommandOrder({}),
+    };
+    const saves = [];
+    const tab = new ExampleSettingTab({}, { settings, async saveSettings() { saves.push({ ...settings }); } });
+    document.body.appendChild(tab.containerEl);
+    t.after(() => tab.containerEl.remove());
+    const [preferences, commands, community] = tab.getSettingDefinitions();
+    assert.equal(preferences.items.length, 3);
+    assert(preferences.items.every(item => item.name && item.desc));
+    assert.equal(tab.containerEl.childElementCount, 0);
+    for (const definition of preferences.items) {
+        const row = new Setting(tab.containerEl);
+        definition.render(row);
+        row.controlEl.querySelector('input').click();
+    }
+    assert.deepEqual([settings.nonEmptyLineDisabled, settings.showPlaceholder, settings.disableSelectionMenu], [true, false, true]);
+    assert.equal(saves.length, 3);
+    const nativePage = commands.page();
+    const container = document.body.appendChild(nativePage.containerEl);
+    t.after(() => { nativePage.hide(); container.remove(); });
+    assert.equal(commands.name, '命令菜单');
+    let nativeBack = 0;
+    nativePage.titlebarEl.createEl('button', { cls: 'setting-page-back-button' }).onclick = () => { nativeBack++; };
+    nativePage.display();
+    const list = container.querySelector('.ta-command-settings-list');
+    assert.deepEqual([...list.children].map(row => row.dataset.cmd), settings.commandOrder);
+    assert(container.querySelector('.ta-add-custom-command'));
+    assert.equal(container.querySelector('.ta-settings-back'), null);
+    const search = container.querySelector('.ta-settings-search');
+    const escape = () => search.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
+    search.value = 'no matching command';
+    escape();
+    assert.equal(search.value, '');
+    assert.equal(nativeBack, 0);
+    escape();
+    assert.equal(nativeBack, 1);
+    assert.equal(community.items[0].searchable, false);
+    nativePage.hide();
+    assert.equal(Sortable.get(list), null);
+});
+
+test('the empty line hint follows the cursor and applies preferences per editor', () => {
+    const { view, controller, settings } = editor('正文\n\n其他');
+    const hintLine = () => view.contentDOM.querySelector('.ta-empty-line');
+    assert.equal(hintLine(), null);
+    select(view, 3, 3);
+    assert(hintLine()?.matches('.cm-line'));
+    assert(view.scrollDOM.classList.contains('ta-show-empty-hint'));
+    settings.showPlaceholder = false;
+    controller.refresh();
+    assert(!view.scrollDOM.classList.contains('ta-show-empty-hint'));
+    settings.showPlaceholder = true;
+    controller.refresh();
+    assert(view.scrollDOM.classList.contains('ta-show-empty-hint'));
+    type(view, 'a');
+    assert.equal(hintLine(), null);
+    assert(undo(view));
+    assert(hintLine());
+    select(view, 4, 4);
+    assert.equal(hintLine(), null);
 });
 
 test('the command manager persists custom commands and reuses their ordering and visibility', async ctx => {
@@ -934,7 +1015,9 @@ test('nested conversion options skip unsafe targets and choosing a type refreshe
     const toolbar = controller.selection;
     toolbar.menu.querySelector('.ta-block-button').click();
     assert(!toolbar.submenu.querySelector('[aria-label="标题 1"]').disabled);
-    assert(toolbar.submenu.querySelector('[aria-label="普通文本"]').disabled);
+    const plain = toolbar.submenu.querySelector('[aria-label="普通文本 · 当前块暂不支持此转换"]');
+    assert(plain.disabled);
+    assert(!plain.hasAttribute('title'));
     assert.equal(document.activeElement.getAttribute('aria-label'), '项目符号列表');
     document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
     assert.equal(document.activeElement.getAttribute('aria-label'), '标题 1');
@@ -1046,6 +1129,37 @@ test('existing Markdown links edit destination and cancellation never edits or a
     select(view, 1, 3); controller.selection.menu.querySelector('[aria-label="链接"]').click(); modals.at(-1).close();
     assert.equal(text(view), '[内容](https://old.example)'); assert.equal(undo(view), false);
 });
+
+test('single-line selections in multiline paragraphs support all formatting actions and preserve the other lines', () => {
+    const source = 'Omnivore is a complete, open source solution.  \nWe built Omnivore to read more.';
+    const from = source.indexOf('complete'), to = from + 'complete'.length;
+    const { view, controller } = editor(source);
+    const menu = controller.selection.menu;
+    for (const [label, wrapped] of [
+        ['高亮', '==complete=='], ['加粗', '**complete**'], ['斜体', '*complete*'], ['下划线', '<u>complete</u>'],
+        ['删除线', '~~complete~~'], ['行内代码', '`complete`'], ['行内公式', '$complete$'],
+        ['链接', '[complete](https://example.com)'],
+    ]) {
+        select(view, from, to);
+        const button = menu.querySelector(`[aria-label="${label}"]`);
+        assert(button && !button.disabled, label);
+        assert(!button.hasAttribute('title'), label);
+        button.click();
+        if (label === '链接') submit('https://example.com');
+        assert.equal(text(view), source.slice(0, from) + wrapped + source.slice(to), label);
+        assert.equal(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to), 'complete', label);
+        assert(undo(view), label);
+        assert.equal(text(view), source, label);
+        assert.equal(view.state.selection.main.from, from);
+        assert.equal(view.state.selection.main.to, to);
+    }
+
+    select(view, from, source.indexOf('built') + 5);
+    const formats = [...menu.querySelectorAll('.ta-format-button')];
+    assert.equal(formats.length, 8);
+    assert(formats.every(button => button.disabled && !button.hasAttribute('title')));
+    assert.equal(formats[1].getAttribute('aria-label'), '加粗（此选区暂不支持）');
+});
 test('bookmark cancellation and stale async document never mutate either file; valid original target commits atomically', async () => {
     const { view, controller } = editor('/bookmark'); select(view, 9, 9);
     controller.trigger = { from: 0, to: 9, query: 'bookmark' }; controller.run('bookmark', true);
@@ -1054,15 +1168,92 @@ test('bookmark cancellation and stale async document never mutate either file; v
     view.dispatch({ effects: infoEffect.of({ file: { path: 'other.md' }, editor: {} }) });
     requests.shift()('<title>合成标题</title>'); await new Promise(resolve => setImmediate(resolve));
     assert.equal(text(view), '/bookmark'); assert(notices.some(n => n.includes('未写入')));
-    controller.trigger = { from: 0, to: 9, query: 'bookmark' }; controller.run('bookmark', true); submit('https://example.com');
-    requests.shift()('<title>合成标题</title>'); await new Promise(resolve => setImmediate(resolve));
+    controller.trigger = { from: 0, to: 9, query: 'bookmark' }; controller.run('bookmark', true); submit('https://example.com/news/post');
+    requests.shift()('<title>合成标题</title><meta property="og:image" content="/cover.png"><link rel="icon" href="../favicon.ico">');
+    await new Promise(resolve => setImmediate(resolve));
     assert(text(view).includes('title:合成标题')); assert(!text(view).includes('/bookmark'));
+    assert(text(view).includes('coverImg:https://example.com/cover.png'));
+    assert(text(view).includes('logo:https://example.com/favicon.ico'));
     assert(undo(view)); assert.equal(text(view), '/bookmark');
+});
+
+test('a failed metadata request still inserts a usable URL-only bookmark in one undo step', async t => {
+    t.mock.method(obsidian, 'request', async () => { throw new Error('offline'); });
+    t.mock.method(console, 'warn', () => {});
+    const { view, controller } = editor('/bookmark');
+    select(view, 9, 9);
+    controller.trigger = { from: 0, to: 9, query: 'bookmark' };
+    controller.run('bookmark', true);
+    submit('https://example.com');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(text(view).trimEnd(), '```link-bookmark\nurl:https://example.com\n```');
+    assert(undo(view));
+    assert.equal(text(view), '/bookmark');
+    assert.equal(view.state.selection.main.head, 9);
 });
 test('link dialog rejects executable protocols and accepts ordinary relative and web links', () => {
     for (const url of ['javascript:alert(1)', 'data:text/html,evil', 'a\nb', 'https://x/a(b)']) assert.equal(validLink(url), false);
-    for (const url of ['https://example.com/path', '#heading', 'note.md', 'mailto:person@example.com']) assert.equal(validLink(url), true);
+    for (const url of ['https://example.com/path', '#heading', 'note.md', 'mailto:person@example.com', 'obsidian://open?vault=Notes']) assert.equal(validLink(url), true);
     assert.equal(validLink('note.md', true), false);
+});
+
+test('saved bookmarks keep the original text, navigation target and preview images', t => {
+    const open = t.mock.method(window, 'open', () => {});
+    // Field order and syntax written by 0.2.7 and 0.3.2.
+    const source = [
+        'url:https://example.com/articles/one?ref=a:b#intro',
+        'title:原有书签',
+        'description:正文:含冒号',
+        'coverImg:https://images.example.com/cover.png',
+        'logo:https://example.com/favicon.ico',
+        '',
+    ].join('\r\n');
+    const card = generateBookMark(source, document);
+    assert.equal(card.querySelector('.ta-bookmark-title').textContent, '原有书签');
+    assert.equal(card.querySelector('.ta-bookmark-description').textContent, '正文:含冒号');
+    const url = 'https://example.com/articles/one?ref=a:b#intro';
+    assert.equal(card.querySelector('.ta-bookmark-url-text').textContent, url);
+    assert.deepEqual(Array.from(card.querySelectorAll('img'), image => image.src), [
+        'https://example.com/favicon.ico',
+        'https://images.example.com/cover.png',
+    ]);
+    card.click();
+    assert.deepEqual(open.mock.calls[0].arguments, [url, '_blank', 'noopener,noreferrer']);
+    const minimal = generateBookMark('url:http://example.com', document);
+    assert.equal(minimal.querySelectorAll('img').length, 0);
+    assert.equal(minimal.querySelector('.ta-bookmark-url-text').textContent, 'http://example.com');
+});
+
+test('bookmarks resolve relative previews and keep inline image data in an image element', () => {
+    const embedded = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    const card = generateBookMark('url:https://example.com/news/post\nlogo:' + embedded + '\ncoverImg:../cover.png', document);
+    assert.deepEqual(Array.from(card.querySelectorAll('img'), image => image.src), [
+        embedded,
+        'https://example.com/cover.png',
+    ]);
+    const relative = generateBookMark('url:http://example.com/news/post\nlogo:/favicon.ico\ncoverImg://cdn.example.com/cover.png', document);
+    assert.deepEqual(Array.from(relative.querySelectorAll('img'), image => image.src), [
+        'http://example.com/favicon.ico',
+        'http://cdn.example.com/cover.png',
+    ]);
+});
+
+test('invalid bookmark destinations stay readable and image errors only remove the affected preview', t => {
+    const open = t.mock.method(window, 'open', () => {});
+    for (const url of ['', 'mailto:person@example.com', 'https://']) {
+        const card = generateBookMark('title:旧笔记\nurl:' + url + '\nlogo:./icon.png', document);
+        assert.equal(card.querySelector('.ta-bookmark-title').textContent, '旧笔记');
+        assert.equal(card.querySelector('.ta-bookmark-url-text').textContent, url);
+        assert.equal(card.querySelector('img'), null);
+        card.click();
+    }
+    assert.equal(open.mock.callCount(), 0);
+    const card = generateBookMark('url:https://example.com\nlogo:file:///icon.png\ncoverImg:https://example.com/cover.png', document);
+    assert.equal(card.querySelector('.ta-bookmark-url-logo'), null);
+    card.querySelector('.ta-bookmark-cover img').dispatchEvent(new dom.window.Event('error'));
+    assert.equal(card.querySelector('.ta-bookmark-cover'), null);
+    card.click();
+    assert.equal(open.mock.callCount(), 1);
 });
 
 test('public command IDs and editor arguments remain compatible across menu and keyboard entry points', () => {
@@ -1119,7 +1310,7 @@ test('restored format buttons keep focus and selection, show active state, toggl
 test('restored buttons are disabled for partial formatted selections and do not write into another editor', () => {
     const a = editor('前文 $x+y$ 后文'), b = editor('另一个笔记');
     a.view.focus(); select(a.view, 4, 5);
-    const math = a.controller.selection.menu.querySelector('[aria-label="行内公式"]');
+    const math = a.controller.selection.menu.querySelector('[aria-label="行内公式（此选区暂不支持）"]');
     assert.equal(math.getAttribute('aria-pressed'), 'true'); assert(math.disabled);
     math.click(); assert.equal(text(a.view), '前文 $x+y$ 后文');
     select(a.view, 4, 7);
@@ -1171,12 +1362,11 @@ test('English host locale renders English menus, formatting buttons, dialogs and
 
 test('Obsidian language preference takes precedence, with English fallback and legacy storage support', t => {
     const getLanguage = obsidian.getLanguage;
-    const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: key => key === 'language' ? 'zh' : null } });
+    const originalStorage = Object.getOwnPropertyDescriptor(window, 'localStorage');
+    Object.defineProperty(window, 'localStorage', { configurable: true, value: { getItem: key => key === 'language' ? 'zh' : null } });
     t.after(() => {
         obsidian.getLanguage = getLanguage;
-        if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
-        else delete globalThis.localStorage;
+        Object.defineProperty(window, 'localStorage', originalStorage);
     });
     const { t: translate, commandLabel } = load('src/i18n');
     obsidian.getLanguage = () => 'en';
@@ -1188,7 +1378,7 @@ test('Obsidian language preference takes precedence, with English fallback and l
     assert.equal(commandLabel('insert-todo-callout'), '待办提示块');
     delete obsidian.getLanguage;
     assert.equal(translate('commandsMenu'), '命令菜单');
-    Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('Storage unavailable'); } });
+    Object.defineProperty(window, 'localStorage', { configurable: true, get() { throw new Error('Storage unavailable'); } });
     assert.equal(translate('commandsMenu'), 'Commands Menu');
 });
 

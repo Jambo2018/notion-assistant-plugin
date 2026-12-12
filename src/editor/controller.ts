@@ -1,5 +1,6 @@
 import { App, editorInfoField, editorLivePreviewField, editorViewField, MarkdownFileInfo, Notice, Platform } from 'obsidian';
-import { EditorView, ViewUpdate, ViewPlugin } from '@codemirror/view';
+import { Decoration, EditorView, ViewUpdate, ViewPlugin } from '@codemirror/view';
+import type { DecorationSet } from '@codemirror/view';
 import { Prec } from '@codemirror/state';
 import type { Text } from '@codemirror/state';
 import { isolateHistory } from '@codemirror/commands';
@@ -12,7 +13,7 @@ import type { ExamplePluginSettings, CMD_TYPE } from '../components/plugin-setti
 import { isCustomCommandId } from '../custom-command';
 import { CMD_CONFIG } from '../constants';
 import { activeLocale, commandLabel, t } from '../i18n';
-import { blockAt, blockCommands, blockConversionOptions, blockInsertTarget, BlockType, convertBlock, Edit, Format, formatState, inlineSafe, lineRange, markdownLink, SlashAction, slashHasContent, slashTextEdit, slashTrigger, toggleFormat, toggleUnderline, Trigger } from './markdown';
+import { blockAt, blockCommands, blockConversionOptions, blockInsertTarget, BlockType, convertBlock, Edit, editSelectionLink, Format, formatState, lineRange, selectionLink, SlashAction, slashHasContent, slashTextEdit, slashTrigger, toggleFormat, toggleUnderline, Trigger } from './markdown';
 import type { BlockInsertTarget } from './markdown';
 import { bookmarkTemplate, insertBlockEdit, insertEdit } from './commands';
 import { searchCommands } from './search';
@@ -24,6 +25,16 @@ interface HoveredBlock {
     path: string;
     doc: Text;
     target: BlockInsertTarget;
+}
+
+const emptyLineMark = Decoration.line({ class: 'ta-empty-line' });
+function markEmptyLines(view: EditorView): DecorationSet {
+    const positions = new Set<number>();
+    for (const range of view.state.selection.ranges) {
+        const line = view.state.doc.lineAt(range.head);
+        if (line.length === 0) positions.add(line.from);
+    }
+    return Decoration.set([...positions].map(from => emptyLineMark.range(from)), true);
 }
 
 export class EditorController {
@@ -65,6 +76,7 @@ export class EditorController {
         };
         view.dom.ownerDocument.addEventListener('pointerdown', this.pointerDown);
         this.updateBlockGutter();
+        this.refreshEmptyLineHint();
     }
     info(): MarkdownFileInfo | undefined {
         const field = editorInfoField ?? editorViewField;
@@ -205,9 +217,15 @@ export class EditorController {
         this.measure();
     }
     refresh() {
+        this.refreshEmptyLineHint();
         if (this.blockMenu) this.commands.search('', true);
         else if (this.trigger) this.commands.search(this.trigger.query);
         if (this.settings().disableSelectionMenu) this.selection.hide();
+    }
+    private refreshEmptyLineHint() {
+        const { scrollDOM } = this.view;
+        scrollDOM.classList.toggle('ta-show-empty-hint', this.settings().showPlaceholder);
+        scrollDOM.style.setProperty('--ta-empty-line-hint', JSON.stringify(t('emptyLineHint')));
     }
     reposition() {
         if (this.blockDrag.active) { this.blockDrag.reposition(); return; }
@@ -317,9 +335,10 @@ export class EditorController {
         const conversion = blockConversionOptions(text, from, to);
         const formats = {} as SelectionModel['formats'];
         for (const f of ['bold', 'italic', 'strike', 'code', 'highlight', 'underline', 'math'] as Format[]) formats[f] = { state: formatState(text, from, to, f), enabled: !!toggleFormat(text, from, to, f) };
+        const link = selectionLink(text, from, to);
         return { blockType: conversion.type,
             reason: conversion.reason && t(conversion.reason), targets: conversion.targets, formats,
-            link: { state: markdownLink(text, from, to) ? 'on' : 'off', enabled: !!markdownLink(text, from, to) || inlineSafe(text, from, to) && !/[\[\]\\]/.test(text.slice(from, to)) } };
+            link: { state: link?.url !== undefined ? 'on' : 'off', enabled: !!link } };
     }
     private snapshot() {
         const state = this.view.state, path = this.info()?.file?.path, range = state.selection.main;
@@ -341,30 +360,36 @@ export class EditorController {
     }
     convert(target: BlockType) { this.selectionAction(target, true); }
     private link() {
-        const { from, to } = this.view.state.selection.main, text = this.text(), old = markdownLink(text, from, to), valid = this.snapshot();
-        if (!old && (!inlineSafe(text, from, to) || /[\[\]\\]/.test(text.slice(from, to)))) return;
+        const { from, to } = this.view.state.selection.main, text = this.text();
+        const target = selectionLink(text, from, to);
+        if (!target) return;
+        const valid = this.snapshot();
         this.close();
         const finish = () => { this.modal = undefined; if (!this.destroyed) this.view.focus(); };
         this.modal = new InsertLinkModal(this.app, url => {
             finish();
             if (!valid()) { new Notice(t('linkTargetChanged')); return; }
-            const start = old?.from ?? from, end = old?.to ?? to, label = old?.label ?? text.slice(from, to);
-            const insert = `[${label}](${url})`;
-            this.apply({ from: start, to: end, insert, anchor: start + 1, head: start + 1 + label.length });
-        }, { initial: old?.url, onCancel: finish });
+            const edit = editSelectionLink(text, target, url);
+            if (edit) this.apply(edit);
+            else new Notice(t('selectionUnsupported'));
+        }, { initial: target.url, onCancel: finish });
         this.modal.open();
     }
     private bookmark(build: (template: string) => Edit | null) {
         const valid = this.snapshot();
         this.close();
         const finish = () => { this.modal = undefined; if (!this.destroyed) this.view.focus(); };
-        this.modal = new InsertLinkModal(this.app, async url => {
+        this.modal = new InsertLinkModal(this.app, url => {
             finish();
-            const result = await linkParse(url);
-            if (!valid()) { new Notice(t('bookmarkTargetChanged')); return; }
-            const fields = Object.entries(result).map(([key, value]) => `${key}:${String(value).replace(/[\r\n`]/g, ' ')}`).join('\n');
-            const edit = build(bookmarkTemplate(fields));
-            if (edit) this.apply(edit);
+            void linkParse(url).then(result => {
+                if (!valid()) { new Notice(t('bookmarkTargetChanged')); return; }
+                const fields = Object.entries(result).map(([key, value]) => `${key}:${String(value).replace(/[\r\n`]/g, ' ')}`).join('\n');
+                const edit = build(bookmarkTemplate(fields));
+                if (edit) this.apply(edit);
+            }).catch(error => {
+                console.error('Typing Assistant could not insert the bookmark.', error);
+                if (!this.destroyed) new Notice(t('actionUnsupported'));
+            });
         }, { bookmark: true, onCancel: finish });
         this.modal.open();
     }
@@ -373,6 +398,8 @@ export class EditorController {
         this.destroyed = true;
         this.view.dom.ownerDocument.defaultView!.cancelAnimationFrame(this.frame);
         this.view.dom.ownerDocument.removeEventListener('pointerdown', this.pointerDown);
+        this.view.scrollDOM.classList.remove('ta-show-empty-hint');
+        this.view.scrollDOM.style.removeProperty('--ta-empty-line-hint');
         this.view.dom.removeEventListener('pointermove', this.blockPointerMove);
         this.view.dom.removeEventListener('pointerup', this.blockPointerMove);
         this.view.dom.removeEventListener('pointerleave', this.blockPointerLeave);
@@ -386,13 +413,18 @@ export class EditorController {
 export function createEditorExtension(app: App, settings: () => ExamplePluginSettings, editors: Set<EditorController>) {
     return Prec.highest(ViewPlugin.fromClass(class {
         controller: EditorController;
+        emptyLines: DecorationSet;
         constructor(view: EditorView) {
+            this.emptyLines = markEmptyLines(view);
             this.controller = new EditorController(view, app, settings);
             editors.add(this.controller);
         }
-        update(update: ViewUpdate) { this.controller.update(update); }
+        update(update: ViewUpdate) {
+            if (update.docChanged || update.selectionSet) this.emptyLines = markEmptyLines(update.view);
+            this.controller.update(update);
+        }
         destroy() { editors.delete(this.controller); this.controller.destroy(); }
-    }, { eventHandlers: {
+    }, { decorations: plugin => plugin.emptyLines, eventHandlers: {
         keydown(event) { return this.controller.key(event); },
         blur() { this.controller.blur(); },
         scroll() { this.controller.reposition(); },

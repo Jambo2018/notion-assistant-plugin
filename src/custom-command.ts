@@ -13,8 +13,8 @@ export function isCustomCommandId(id: string): id is CustomCommandId {
     return /^custom:[a-z0-9-]+$/i.test(id);
 }
 
-export function newCustomCommandId(): CustomCommandId {
-    return `custom:${globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)}`;
+export function newCustomCommandId(ownerWindow: Window | null): CustomCommandId {
+    return `custom:${ownerWindow?.crypto?.randomUUID?.() ?? Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)}`;
 }
 
 export function normalizeCustomCommands(value: unknown): CustomCommand[] {

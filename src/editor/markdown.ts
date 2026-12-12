@@ -96,7 +96,7 @@ interface ConversionSource {
     indent: string;
 }
 
-const convertibleNode = /^(Paragraph|Task|ATXHeading[1-6]|SetextHeading[12])$/;
+const textBlockNode = /^(Paragraph|Task|ATXHeading[1-6]|SetextHeading[12])$/;
 const listNode = /^(BulletList|OrderedList)$/;
 
 function conversionSource(text: string, from: number, to: number, syntax: Tree):
@@ -106,7 +106,7 @@ function conversionSource(text: string, from: number, to: number, syntax: Tree):
     const probe = Math.min(line.to, Math.max(from, line.from + blockPrefix.exec(line.text)![0].length));
     const nodes = ancestors(text, probe < line.to ? probe + 1 : probe, syntax);
     if (nodes.some(node => node.name === 'HorizontalRule')) return { reason: 'thematicBreak' };
-    const node = nodes.find(n => convertibleNode.test(n.name)) ?? nodes.find(n =>
+    const node = nodes.find(n => textBlockNode.test(n.name)) ?? nodes.find(n =>
         n.name === 'ListItem' && n.firstChild?.name === 'ListMark' && !n.firstChild.nextSibling);
     if (!node || protectedAt(text, probe, false, syntax)
         || nodes.some(n => /^(Blockquote|Table|FencedCode|CodeBlock|HTMLBlock)$/.test(n.name))) {
@@ -347,7 +347,7 @@ export function convertBlock(text: string, from: number, to: number, target: Blo
 }
 export interface Trigger { from: number; to: number; query: string }
 function slashContinuesPath(before: string) {
-    const token = /[^\s<>()\[\]{}"'`，。！？；：、]+$/.exec(before)?.[0] ?? '';
+    const token = /[^\s<>()[\]{}"'`，。！？；：、]+$/.exec(before)?.[0] ?? '';
     return /[\\/]/.test(token)
         || /^(?:\.{1,2}|~|[a-z]:|(?:https?|ftp|file|obsidian):|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?)$/i.test(token);
 }
@@ -416,7 +416,7 @@ function listMarker(text: string) {
 function preservesFollowingNumbers(text: string, item: SyntaxNode | undefined, marker: string | undefined) {
     const list = item?.parent;
     const next = item?.nextSibling;
-    if (list?.name !== 'OrderedList' || !next || marker === listMarker(lineRange(text, item!.from).text)) return true;
+    if (!item || list?.name !== 'OrderedList' || !next || marker === listMarker(lineRange(text, item.from).text)) return true;
     const number = (node: SyntaxNode) => Number(/^\s*(\d+)/.exec(lineRange(text, node.from).text)?.[1]);
     let expected = number(list.firstChild!);
     for (let sibling = list.firstChild; sibling && sibling.from < next.from; sibling = sibling.nextSibling) expected++;
@@ -501,7 +501,7 @@ export function blockInsertTarget(text: string, position: number): BlockInsertTa
     if (nodes.some(node => node.name === 'Table')) return null;
     const quote = [...nodes].reverse().find(node => node.name === 'Blockquote');
     const item = quote ? undefined : nodes.find(node => node.name === 'ListItem');
-    const block = quote ?? item ?? nodes.find(node => convertibleNode.test(node.name));
+    const block = quote ?? item ?? nodes.find(node => textBlockNode.test(node.name));
     if (!block) return null;
     const container = blockContainer(block);
     if (!container || !/^(Document|ListItem)$/.test(container.name)) return null;
@@ -681,11 +681,29 @@ const nodeNames: Record<string, string> = { bold: 'StrongEmphasis', italic: 'Emp
 const marks = { bold: '**', italic: '*', strike: '~~', code: '`', highlight: '==' };
 type InlineSpan = { from: number; to: number; start: number; end: number };
 
+function inlineContainer(text: string, from: number, to: number): SyntaxNode | null {
+    if (from < 0 || from >= to || to > text.length || /[\r\n]/.test(text.slice(from, to))) return null;
+    const syntax = tree(text);
+    if (protectedAt(text, from, false, syntax) || /^\s*(?:\$\$|%%)/.test(lineRange(text, from).text)) return null;
+
+    // An inline edit can belong to a paragraph even when the block spans several source lines.
+    let node: SyntaxNode | null = syntax.resolveInner(from, 1);
+    while (node && !textBlockNode.test(node.name)) node = node.parent;
+    if (!node || from < node.from || to > node.to) return null;
+    for (let parent = node.parent; parent; parent = parent.parent) {
+        if (parent.name === 'Blockquote' || parent.name === 'Table') return null;
+    }
+    const first = node.firstChild, last = node.lastChild;
+    if (first?.from === node.from && /^(HeaderMark|TaskMarker)$/.test(first.name) && from < first.to) return null;
+    if (last?.name === 'HeaderMark' && last.from > node.from && to > last.from) return null;
+    return node;
+}
+
 // Check the surrounding Markdown separately from the wrapper being added/removed.
 function wrapperContextSafe(text: string, from: number, to: number) {
     if (from < 0 || to > text.length || from >= to || text.slice(from, to).includes('\n')) return false;
     const clean = text.slice(0, from) + 'x' + text.slice(to);
-    if (protectedAt(clean, from, false) || blockAt(clean, from).reason) return false;
+    if (!inlineContainer(clean, from, from + 1)) return false;
     const line = lineRange(clean, from);
     if (/\[\[|\]\]|%%/.test(line.text)) return false;
     // Inline HTML tags are siblings of their text in CommonMark, not ancestors.
@@ -752,9 +770,8 @@ export function formatState(text: string, from: number, to: number, format: Form
     if (ranges.some(r => (r.from <= from && r.to >= to) || (r.start === from && r.end === to))) return 'on';
     return ranges.some(r => r.start < to && r.end > from) ? 'mixed' : 'off';
 }
-export function inlineSafe(text: string, from: number, to: number) {
-    if (from === to || /\\/.test(text.slice(from, to)) || text[from - 1] === '\\' || text.slice(from, to).includes('\n') || protectedAt(text, from) || protectedAt(text, Math.max(from, to - 1))) return false;
-    if (blockAt(text, from).reason || lineRange(text, from).to < to) return false;
+function inlineSafe(text: string, from: number, to: number) {
+    if (!inlineContainer(text, from, to) || /\\/.test(text.slice(from, to)) || text[from - 1] === '\\' || protectedAt(text, from) || protectedAt(text, to - 1)) return false;
     let safe = true;
     tree(text).iterate({ from, to, enter(n) {
         if (/Link|Image|InlineCode|HTML/.test(n.name) && n.from < to && n.to > from) safe = false;
@@ -765,17 +782,26 @@ export function inlineSafe(text: string, from: number, to: number) {
     } });
     return safe;
 }
-function validInlineEdit(text: string, edit: Edit, added?: Format): Edit | null {
+function validInlineEdit(text: string, edit: Edit, added?: Format | 'link'): Edit | null {
     const updated = text.slice(0, edit.from) + edit.insert + text.slice(edit.to);
-    const before = blockAt(text, edit.from), after = blockAt(updated, edit.from);
-    if (after.reason || before.type !== after.type) return null;
-    if (added && !spans(updated, added, edit.from, edit.from + edit.insert.length).some(r => r.start === edit.from && r.end === edit.from + edit.insert.length)) return null;
+    const end = edit.from + edit.insert.length;
+    let before = inlineContainer(text, edit.from, edit.to), after = inlineContainer(updated, edit.from, end);
+    if (!before || !after) return null;
+    // Keep the edited text in the same Markdown block and enclosing list structure.
+    const delta = end - edit.to;
+    for (; before && after; before = before.parent, after = after.parent) {
+        if (before.name !== after.name || before.from !== after.from || before.to + delta !== after.to) return null;
+    }
+    if (before || after) return null;
+    if (added === 'link') {
+        const link = markdownLink(updated, edit.anchor, edit.head);
+        if (link?.from !== edit.from || link.to !== end) return null;
+    } else if (added && !spans(updated, added, edit.from, end).some(r => r.start === edit.from && r.end === end)) return null;
     return edit;
 }
 export function toggleFormat(text: string, from: number, to: number, format: Format): Edit | null {
     if (format === 'underline') return toggleUnderline(text, from, to);
     if (format === 'math') return toggleInlineMath(text, from, to);
-    if (blockAt(text, from).reason) return null;
     const exactCode = spans(text, 'code').find(r => (r.from === from && r.to === to) || (r.start === from && r.end === to));
     if (format === 'code' && exactCode) return validInlineEdit(text, { from: exactCode.start, to: exactCode.end, insert: text.slice(exactCode.from, exactCode.to), anchor: exactCode.start, head: exactCode.start + exactCode.to - exactCode.from });
     if (!inlineSafe(text, from, to)) return null;
@@ -808,10 +834,29 @@ export function markdownLink(text: string, from: number, to: number) {
     let result: { from: number; to: number; label: string; url: string } | undefined;
     tree(text).iterate({ enter(n) {
         if (n.name !== 'Link' || n.from > from || n.to < to) return;
-        const raw = text.slice(n.from, n.to), m = /^\[([^\[\]\n]+)\]\(([^\s()]+)\)$/.exec(raw);
+        const raw = text.slice(n.from, n.to), m = /^\[([^[\]\n]+)\]\(([^\s()]+)\)$/.exec(raw);
         if (m) result = { from: n.from, to: n.to, label: m[1], url: m[2] };
     } });
     return result;
+}
+
+interface LinkTarget { from: number; to: number; label: string; url?: string }
+
+export function selectionLink(text: string, from: number, to: number): LinkTarget | null {
+    const existing = markdownLink(text, from, to);
+    if (existing) return existing;
+    const label = text.slice(from, to);
+    if (!inlineSafe(text, from, to) || /[[\]\\]/.test(label)) return null;
+    const target = { from, to, label };
+    return editSelectionLink(text, target, '#') ? target : null;
+}
+
+export function editSelectionLink(text: string, target: LinkTarget, url: string): Edit | null {
+    const { from, to, label } = target;
+    const insert = `[${label}](${url})`;
+    const edit = { from, to, insert, anchor: from + 1, head: from + 1 + label.length };
+    // Replacing a destination in an existing link keeps the same label and delimiters.
+    return target.url === undefined ? validInlineEdit(text, edit, 'link') : edit;
 }
 
 /** Shared by the toolbar and the existing underline command. */

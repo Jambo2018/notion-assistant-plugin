@@ -67,7 +67,6 @@ export const TEXT_MAP = {
 	["exampleCallout"]: "Example Callout",
 	["quoteCallout"]: "Quote Callout",
 };
-``
 export const CMD_INSERTIONS = {
 	['insert-callout']: "callout",
 	['insert-tag']: "tag",
@@ -446,19 +445,8 @@ export function resolveCommandId(commandId: string, pluginId: string): string {
 		: commandId;
 }
 
-const config2Arr = (conf: any) => {
-	const arr = []
-	for (const key in conf) {
-		arr.push({ cmd: key, title: conf[key].title })
-	}
-	return arr
-}
-export let CMD_CONFIG_ARR = config2Arr(CMD_CONFIG)
-
 export const CODE_LAN = "link-bookmark";
 export const MENU_WIDTH = 300;
 export const MAX_MENU_HEIGHT = 400;
 export const COMMAD_ITEM_EIGHT = 46;
 export const MENU_MARGIN = 6;
-export const VALID_URL_REG =
-	/^(http|https):\/\/[a-z0-9]+([\-\.]{1}[a-z0-9]+)*\.[a-z]{2,5}(:[0-9]{1,5})?(\/.*)?$/;
