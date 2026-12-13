@@ -17,7 +17,7 @@ export class BlockControls {
         this.element = view.dom.ownerDocument.body.createDiv({ cls: 'ta-block-controls' });
         this.button = this.element.createEl('button', {
             cls: 'ta-block-insert-handle',
-            attr: { type: 'button', title: label, 'aria-label': label, 'aria-haspopup': 'listbox', 'aria-expanded': 'false' },
+            attr: { type: 'button', 'aria-label': label, 'aria-haspopup': 'listbox', 'aria-expanded': 'false' },
         });
         icon(this.button.createSpan(), 'plus', '+');
         this.button.addEventListener('mousedown', event => event.preventDefault());

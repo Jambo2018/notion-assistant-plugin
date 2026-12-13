@@ -1,5 +1,5 @@
 import type TypingAsstPlugin from "main";
-import { App, PluginSettingTab, Setting, SettingPage, ToggleComponent } from "obsidian";
+import { App, Platform, PluginSettingTab, Setting, SettingPage, ToggleComponent } from "obsidian";
 import type { SettingDefinitionItem } from "obsidian";
 import Sortable from "sortablejs";
 import { CMD_CONFIG, HEADING_MENU } from "../constants";
@@ -18,6 +18,7 @@ export interface ExamplePluginSettings {
     nonEmptyLineDisabled: boolean;
     showPlaceholder: boolean;
     disableSelectionMenu: boolean;
+    enableBlockControls: boolean;
     cmdsSorting: CommandId[];
     disabledCmdsSorting: CommandId[];
     commandOrder: CommandId[];
@@ -73,11 +74,14 @@ export class ExampleSettingTab extends PluginSettingTab {
     }
 
     private preferenceDefinitions() {
-        const preferences: { key: 'nonEmptyLineDisabled' | 'showPlaceholder' | 'disableSelectionMenu'; name: keyof Messages; desc: keyof Messages; inverted?: boolean }[] = [
+        const preferences: { key: 'nonEmptyLineDisabled' | 'showPlaceholder' | 'disableSelectionMenu' | 'enableBlockControls'; name: keyof Messages; desc: keyof Messages; inverted?: boolean }[] = [
             { key: 'nonEmptyLineDisabled', name: 'blankLineOnly', desc: 'blankLineOnlyDescription' },
             { key: 'showPlaceholder', name: 'typingPlaceholder', desc: 'typingPlaceholderDescription' },
             { key: 'disableSelectionMenu', name: 'selectionOptions', desc: 'selectionOptionsDescription', inverted: true },
         ];
+        if (!Platform.isMobile) {
+            preferences.push({ key: 'enableBlockControls', name: 'blockControls', desc: 'blockControlsDescription' });
+        }
         return preferences.map(({ key, name, desc, inverted = false }) => ({
             name: t(name),
             desc: t(desc),

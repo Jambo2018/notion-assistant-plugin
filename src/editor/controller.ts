@@ -2,7 +2,7 @@ import { App, editorInfoField, editorLivePreviewField, editorViewField, Markdown
 import { Decoration, EditorView, ViewUpdate, ViewPlugin } from '@codemirror/view';
 import type { DecorationSet } from '@codemirror/view';
 import { Prec } from '@codemirror/state';
-import type { Text } from '@codemirror/state';
+import type { Annotation, Text } from '@codemirror/state';
 import { isolateHistory } from '@codemirror/commands';
 import { CommandMenu, placePanel } from '../components/command-menu';
 import type { MenuEntry } from '../components/command-menu';
@@ -19,6 +19,7 @@ import { bookmarkTemplate, insertBlockEdit, insertEdit } from './commands';
 import { searchCommands } from './search';
 import { linkParse } from '../util/util';
 import { BlockDrag } from './block-drag';
+import { formulaInserted, formulaHistory } from './formula-history';
 
 interface HoveredBlock {
     line: HTMLElement;
@@ -46,8 +47,8 @@ export class EditorController {
     private selectionDismissed = false;
     private frame = 0;
     private modal?: InsertLinkModal;
-    private blockHandle: BlockControls;
-    private blockDrag: BlockDrag;
+    private blockHandle?: BlockControls;
+    private blockDrag?: BlockDrag;
     private hoveredBlock?: HoveredBlock;
     private blockMenu?: HoveredBlock;
     private pointerDown: (event: PointerEvent) => void;
@@ -55,27 +56,20 @@ export class EditorController {
         const parent = view.dom.ownerDocument.body;
         this.commands = new CommandMenu({ parent,
             onMenu: (id, action, blockInsert) => blockInsert ? this.runBlockInsert(id) : this.run(id, true, action),
+            dismissBlock: restoreFocus => {
+                this.close();
+                if (restoreFocus) this.view.focus();
+            },
+            layout: () => this.measure(),
             entries: query => this.menuEntries(query) });
         this.selection = new SelectionBtns(parent, (action, block) => this.selectionAction(action, block), () => { this.selectionDismissed = true; this.selection.hide(); this.view.focus(); }, () => this.measure(), () => this.blur());
-        this.blockHandle = new BlockControls(view, () => this.openBlockInsert());
-        this.blockDrag = new BlockDrag(view, this.blockHandle, () => {
-            const block = this.hoveredBlock;
-            const node = block?.target.retained;
-            if (!block || !node || this.blockMenu || this.trigger || this.modal || !this.currentBlock(block)
-                || !view.contentDOM.contains(block.line) || this.blockHandle.grip.hidden) return;
-            return { node, text: block.doc.toString(), valid: () => this.currentBlock(block) };
-        }, () => this.bounds(), edit => { this.close(); this.apply(edit); });
-        view.dom.addEventListener('pointermove', this.blockPointerMove);
-        view.dom.addEventListener('pointerup', this.blockPointerMove);
-        view.dom.addEventListener('pointerleave', this.blockPointerLeave);
-        this.blockHandle.element.addEventListener('pointerleave', this.blockPointerLeave);
+        this.updateBlockControls();
         this.pointerDown = e => {
             const target = e.target as Node;
-            if (!view.dom.contains(target) && !this.blockHandle.element.contains(target) && !this.commands.menu.contains(target) && !this.selection.contains(target)) this.close();
+            if (!view.dom.contains(target) && !this.blockHandle?.element.contains(target) && !this.commands.menu.contains(target) && !this.selection.contains(target)) this.close();
             else if (this.blockMenu && view.dom.contains(target)) this.close();
         };
         view.dom.ownerDocument.addEventListener('pointerdown', this.pointerDown);
-        this.updateBlockGutter();
         this.refreshEmptyLineHint();
     }
     info(): MarkdownFileInfo | undefined {
@@ -85,7 +79,50 @@ export class EditorController {
     private live() { return !!editorLivePreviewField && this.view.state.field(editorLivePreviewField, false) === true; }
     private updateBlockGutter() {
         this.view.dom.classList.toggle('ta-editor-block-gutter',
-            !Platform.isMobile && this.live() && !!this.info()?.file && !this.view.state.readOnly);
+            !!this.blockHandle && this.live() && !!this.info()?.file && !this.view.state.readOnly);
+    }
+    private updateBlockControls() {
+        if (Platform.isMobile || !this.settings().enableBlockControls) {
+            this.removeBlockControls();
+            return;
+        }
+        if (this.blockHandle) return;
+        const handle = new BlockControls(this.view, () => {
+            if (this.blockHandle === handle) this.openBlockInsert();
+        });
+        this.blockHandle = handle;
+        this.blockDrag = new BlockDrag(this.view, handle, () => {
+            const block = this.hoveredBlock;
+            const node = block?.target.retained;
+            if (!block || !node || this.blockMenu || this.trigger || this.modal || !this.currentBlock(block)
+                || !this.view.contentDOM.contains(block.line) || handle.grip.hidden) return;
+            return { node, text: block.doc.toString(), valid: () => this.currentBlock(block) };
+        }, () => this.bounds(), edit => { this.close(); this.apply(edit); });
+        this.view.dom.addEventListener('pointermove', this.blockPointerMove);
+        this.view.dom.addEventListener('pointerup', this.blockPointerMove);
+        this.view.dom.addEventListener('pointerleave', this.blockPointerLeave);
+        handle.element.addEventListener('pointerleave', this.blockPointerLeave);
+        this.updateBlockGutter();
+    }
+    private removeBlockControls() {
+        if (!this.blockHandle) return;
+        if (this.blockMenu) {
+            this.blockMenu = undefined;
+            this.commands.hide();
+        }
+        this.blockDrag?.destroy();
+        this.blockDrag = undefined;
+        this.hideBlockHandle();
+        this.view.dom.removeEventListener('pointermove', this.blockPointerMove);
+        this.view.dom.removeEventListener('pointerup', this.blockPointerMove);
+        this.view.dom.removeEventListener('pointerleave', this.blockPointerLeave);
+        this.blockHandle.element.removeEventListener('pointerleave', this.blockPointerLeave);
+        this.blockHandle.element.remove();
+        this.blockHandle = undefined;
+        this.view.dom.classList.remove('ta-editor-block-gutter');
+    }
+    private placeBlockHandle(line: HTMLElement, target: BlockInsertTarget, bounds = this.bounds()) {
+        return this.blockHandle?.place(line, bounds, !!target.retained);
     }
     private text() { return this.view.state.doc.toString(); }
     private bounds() {
@@ -97,9 +134,9 @@ export class EditorController {
             && this.view.state.doc === block.doc && this.info()?.file?.path === block.path;
     }
     private blockPointerMove = (event: PointerEvent) => {
-        if (this.blockMenu || this.blockDrag.active) return;
+        if (!this.blockHandle || this.blockMenu || this.blockDrag?.active) return;
         const path = this.info()?.file?.path, state = this.view.state;
-        if (Platform.isMobile || event.pointerType === 'touch' || event.buttons || !path || !this.live() || state.readOnly
+        if (event.pointerType === 'touch' || event.buttons || !path || !this.live() || state.readOnly
             || state.selection.ranges.length !== 1 || !state.selection.main.empty || this.trigger || this.modal) {
             this.hideBlockHandle();
             return;
@@ -112,39 +149,36 @@ export class EditorController {
         }
         if (this.hoveredBlock?.line === line && this.currentBlock(this.hoveredBlock)) return;
         const target = blockInsertTarget(this.text(), this.view.posAtDOM(line));
-        if (!target || !this.blockHandle.place(line, this.bounds(), !!target.retained)) { this.hideBlockHandle(); return; }
+        if (!target || !this.placeBlockHandle(line, target)) { this.hideBlockHandle(); return; }
         this.hoveredBlock = { line, target, path, doc: state.doc };
     };
     private blockPointerLeave = (event: PointerEvent) => {
-        if (this.blockMenu || this.blockDrag.active) return;
+        if (!this.blockHandle || this.blockMenu || this.blockDrag?.active) return;
         const target = event.relatedTarget;
         if (target instanceof this.view.dom.ownerDocument.defaultView!.Node && this.blockHandle.element.contains(target)) return;
         this.hideBlockHandle();
     };
     private hideBlockHandle() {
         this.hoveredBlock = undefined;
-        this.blockHandle.hide();
+        this.blockHandle?.hide();
     }
     private openBlockInsert() {
         if (this.blockMenu) { this.close(); this.view.focus(); return; }
         const block = this.hoveredBlock;
-        if (!block || !this.currentBlock(block) || !this.view.contentDOM.contains(block.line)) { this.close(); return; }
+        if (!this.blockHandle || !block || !this.currentBlock(block) || !this.view.contentDOM.contains(block.line)) { this.close(); return; }
         this.blockMenu = block;
         this.trigger = undefined;
         this.selection.hide();
         this.blockHandle.setExpanded(true);
-        this.commands.display();
-        this.commands.search('', true);
-        this.view.focus();
-        this.measure();
+        this.commands.showBlocks();
     }
     private menuEntries(query: string) {
         if (this.blockMenu) {
             const target = this.blockMenu.target;
             const { commandOrder, cmdsSorting } = this.settings();
             const text = this.text(), locale = activeLocale();
-            const results = commandOrder.flatMap((id): MenuEntry[] => {
-                if (isCustomCommandId(id) || !cmdsSorting.includes(id)
+            const results = searchCommands(commandOrder, cmdsSorting, query).flatMap((id): MenuEntry[] => {
+                if (isCustomCommandId(id)
                     || !insertBlockEdit(text, target, id, id === 'bookmark' ? bookmarkTemplate() : undefined)) return [];
                 return [{ id, name: commandLabel(id, locale), iconName: CMD_CONFIG[id].icon, action: 'insert' }];
             });
@@ -180,7 +214,7 @@ export class EditorController {
         this.updateBlockGutter();
         if (selectionChanged) this.selectionDismissed = false;
         if (!this.live() || !this.info()?.file || update.state.readOnly || update.state.selection.ranges.length !== 1) { this.close(); return; }
-        if (this.blockDrag.active) {
+        if (this.blockDrag?.active) {
             if (!selectionChanged && this.hoveredBlock && this.currentBlock(this.hoveredBlock)) return;
             this.close();
         }
@@ -217,8 +251,9 @@ export class EditorController {
         this.measure();
     }
     refresh() {
+        this.updateBlockControls();
         this.refreshEmptyLineHint();
-        if (this.blockMenu) this.commands.search('', true);
+        if (this.blockMenu) this.commands.refreshBlocks();
         else if (this.trigger) this.commands.search(this.trigger.query);
         if (this.settings().disableSelectionMenu) this.selection.hide();
     }
@@ -228,7 +263,7 @@ export class EditorController {
         scrollDOM.style.setProperty('--ta-empty-line-hint', JSON.stringify(t('emptyLineHint')));
     }
     reposition() {
-        if (this.blockDrag.active) { this.blockDrag.reposition(); return; }
+        if (this.blockDrag?.active) { this.blockDrag.reposition(); return; }
         if (this.blockMenu) this.close();
         else if (this.hoveredBlock) this.hideBlockHandle();
         this.measure();
@@ -238,10 +273,10 @@ export class EditorController {
         w.cancelAnimationFrame(this.frame);
         this.frame = w.requestAnimationFrame(() => {
             if (this.destroyed) return;
-            if (this.blockDrag.active) return;
+            if (this.blockDrag?.active) return;
             if (this.blockMenu) {
                 const { line, target } = this.blockMenu, bounds = this.bounds();
-                if (!this.view.contentDOM.contains(line) || !this.blockHandle.place(line, bounds, !!target.retained)) { this.close(); return; }
+                if (!this.blockHandle || !this.view.contentDOM.contains(line) || !this.placeBlockHandle(line, target, bounds)) { this.close(); return; }
                 const { right, top, bottom } = this.blockHandle.element.getBoundingClientRect();
                 placePanel(this.commands.menu, { left: right + 4, top, bottom }, bounds, false, 300);
                 return;
@@ -249,7 +284,7 @@ export class EditorController {
             if (!this.commands.isVisible() && !this.selection.isVisible()) {
                 if (this.hoveredBlock) {
                     const { line, target } = this.hoveredBlock;
-                    if (!this.view.contentDOM.contains(line) || !this.blockHandle.place(line, this.bounds(), !!target.retained)) this.hideBlockHandle();
+                    if (!this.view.contentDOM.contains(line) || !this.placeBlockHandle(line, target)) this.hideBlockHandle();
                 }
                 return;
             }
@@ -264,15 +299,10 @@ export class EditorController {
     }
     key(event: KeyboardEvent) {
         if (event.isComposing || event.keyCode === 229 || this.view.composing) return false;
-        if (this.blockDrag.active && event.key === 'Escape') { this.close(); return true; }
+        if (this.blockDrag?.active && event.key === 'Escape') { this.close(); return true; }
         if (event.key === 'Escape' && (this.commands.isVisible() || this.selection.isVisible())) {
             if (this.selection.dismissSubmenu()) return true;
             this.selectionDismissed = true; this.close(); return true;
-        }
-        if (this.blockMenu && this.commands.isVisible()) {
-            if (this.commands.key(event.key)) return true;
-            this.close();
-            return false;
         }
         if (this.trigger && this.commands.isVisible()) {
             if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Tab'].includes(event.key)) { this.close(); return false; }
@@ -282,22 +312,26 @@ export class EditorController {
     }
     blur() {
         const doc = this.view.dom.ownerDocument;
-        queueMicrotask(() => { if (!this.destroyed && !this.view.hasFocus && !this.blockHandle.element.contains(doc.activeElement)
+        queueMicrotask(() => { if (!this.destroyed && !this.view.hasFocus && !this.blockHandle?.element.contains(doc.activeElement)
             && !this.selection.contains(doc.activeElement) && !this.commands.menu.contains(doc.activeElement)) this.close(); });
     }
     close() {
-        this.blockDrag.cancel();
+        this.blockDrag?.cancel();
         this.trigger = undefined;
         this.blockMenu = undefined;
         this.hideBlockHandle();
         this.commands.hide();
         this.selection.hide();
     }
-    apply(edit: Edit) {
+    apply(edit: Edit, options: { focus?: boolean; command?: string } = {}) {
         if (this.destroyed || edit.from < 0 || edit.to > this.view.state.doc.length || this.view.state.readOnly) return;
-        if (this.view.state.sliceDoc(edit.from, edit.to) === edit.insert && this.view.state.selection.main.anchor === edit.anchor && this.view.state.selection.main.head === edit.head) { this.view.focus(); return; }
-        this.view.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.insert }, selection: { anchor: edit.anchor, head: edit.head }, annotations: isolateHistory.of('full') });
-        this.view.focus();
+        const range = this.view.state.selection.main;
+        if (this.view.state.sliceDoc(edit.from, edit.to) !== edit.insert || range.anchor !== edit.anchor || range.head !== edit.head) {
+            const annotations: Annotation<unknown>[] = [isolateHistory.of('full')];
+            if (options.command === 'insert-math') annotations.push(formulaInserted.of(true));
+            this.view.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.insert }, selection: { anchor: edit.anchor, head: edit.head }, annotations });
+        }
+        if (options.focus !== false) this.view.focus();
     }
     run(id: string, slash = false, action: SlashAction = 'insert') {
         if (this.destroyed || this.view.state.readOnly || this.view.state.selection.ranges.length !== 1) return;
@@ -318,7 +352,7 @@ export class EditorController {
         const edit = insertEdit(text, range.from, range.to, id, trigger, isBookmark ? bookmarkTemplate() : undefined, action);
         if (!edit) { new Notice(t('actionUnsupported')); return; }
         if (isBookmark) { this.bookmark(template => insertEdit(text, range.from, range.to, 'bookmark', trigger, template)); return; }
-        this.close(); this.apply(edit);
+        this.close(); this.apply(edit, { command: id });
     }
     private runBlockInsert(id: string) {
         const block = this.blockMenu;
@@ -328,7 +362,7 @@ export class EditorController {
         if (id === 'bookmark') { this.bookmark(build); return; }
         const edit = build();
         this.close();
-        if (edit) this.apply(edit);
+        if (edit) this.apply(edit, { command: id });
     }
     private selectionModel(): SelectionModel {
         const { from, to } = this.view.state.selection.main, text = this.text();
@@ -385,7 +419,8 @@ export class EditorController {
                 if (!valid()) { new Notice(t('bookmarkTargetChanged')); return; }
                 const fields = Object.entries(result).map(([key, value]) => `${key}:${String(value).replace(/[\r\n`]/g, ' ')}`).join('\n');
                 const edit = build(bookmarkTemplate(fields));
-                if (edit) this.apply(edit);
+                // The user may have moved to another pane while metadata was loading.
+                if (edit) this.apply(edit, { focus: false });
             }).catch(error => {
                 console.error('Typing Assistant could not insert the bookmark.', error);
                 if (!this.destroyed) new Notice(t('actionUnsupported'));
@@ -400,18 +435,14 @@ export class EditorController {
         this.view.dom.ownerDocument.removeEventListener('pointerdown', this.pointerDown);
         this.view.scrollDOM.classList.remove('ta-show-empty-hint');
         this.view.scrollDOM.style.removeProperty('--ta-empty-line-hint');
-        this.view.dom.removeEventListener('pointermove', this.blockPointerMove);
-        this.view.dom.removeEventListener('pointerup', this.blockPointerMove);
-        this.view.dom.removeEventListener('pointerleave', this.blockPointerLeave);
-        this.view.dom.classList.remove('ta-editor-block-gutter');
-        this.blockDrag.destroy();
-        this.modal?.close(); this.commands.remove(); this.selection.remove(); this.blockHandle.element.remove();
+        this.removeBlockControls();
+        this.modal?.close(); this.commands.remove(); this.selection.remove();
     }
 }
 
 /** Run before the host's editor keymaps so Enter applies the open menu. */
 export function createEditorExtension(app: App, settings: () => ExamplePluginSettings, editors: Set<EditorController>) {
-    return Prec.highest(ViewPlugin.fromClass(class {
+    const plugin = Prec.highest(ViewPlugin.fromClass(class {
         controller: EditorController;
         emptyLines: DecorationSet;
         constructor(view: EditorView) {
@@ -429,4 +460,5 @@ export function createEditorExtension(app: App, settings: () => ExamplePluginSet
         blur() { this.controller.blur(); },
         scroll() { this.controller.reposition(); },
     } }));
+    return [plugin, formulaHistory()];
 }

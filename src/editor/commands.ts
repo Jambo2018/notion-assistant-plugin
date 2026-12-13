@@ -1,6 +1,7 @@
 import { CODE_LAN, CONTENT_MAP } from '../constants';
 import { t } from '../i18n';
-import { BlockInsertTarget, Edit, lineRange, planBlockInsert, slashEdit, SlashAction, Trigger } from './markdown';
+import { precedesBlockId } from './obsidian-blocks';
+import { BlockInsertTarget, blockInsertTarget, blockLayout, Edit, lineRange, planBlockInsert, slashEdit, SlashAction, Trigger } from './markdown';
 
 export const templates: Record<string, string> = {
     'insert-text': '', 'insert-todo': '- [ ] ', 'insert-bulletList': '- ', 'insert-numberList': '1. ',
@@ -37,9 +38,20 @@ export function insertEdit(text: string, from: number, to: number, command: stri
     if (trigger) return slashEdit(text, trigger, command, template, action, offset);
     // Standalone commands insert; only explicit conversion commands change a block.
     const line = lineRange(text, from);
+    const beforeId = precedesBlockId(text, to);
+    const needsLayout = beforeId || command === 'insert-table' || command === 'insert-divide'
+        || command === 'insert-math' || template.startsWith('> ');
+    if (from === to && from === line.to && (needsLayout || !line.text.trim())) {
+        // Preserve the same list level, continuation lines and numbering as the plus menu.
+        const target = blockInsertTarget(text, from);
+        if (target && (needsLayout || target.following)) return planBlockInsert(text, target, command, template, offset);
+    }
+    if (beforeId) return null;
+    const end = lineRange(text, to);
     const prefix = text.slice(line.from, from).trim() ? '\n' : '';
-    const suffix = text.slice(to, line.to).trim() ? '\n' : '';
-    const insert = prefix + template + suffix;
-    const cursor = from + prefix.length + offset;
+    const suffix = text.slice(to, end.to).trim() ? '\n' : '';
+    const layout = blockLayout(text, command, template, prefix ? from : line.from - 1, suffix ? to : end.to + 1);
+    const insert = prefix + layout.before + layout.template + layout.after + suffix;
+    const cursor = from + prefix.length + layout.before.length + offset + layout.cursorAdvance;
     return { from, to, insert, anchor: cursor, head: cursor };
 }

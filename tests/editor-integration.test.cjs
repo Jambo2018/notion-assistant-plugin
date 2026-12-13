@@ -112,9 +112,9 @@ const { validLink } = load('src/components/link-input-modal');
 const { generateBookMark: renderBookMark } = load('src/util/link-bookmark');
 const generateBookMark = (source, doc) => renderBookMark(source, doc.createElement('div'));
 const controllers = [];
-function editor(doc = '') {
+function editor(doc = '', preferences = {}) {
     const mode = new Compartment(), instances = new Set();
-    const settings = { nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false, customCommands: [], ...normalizeCommandOrder({}) };
+    const settings = { nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false, enableBlockControls: false, customCommands: [], ...normalizeCommandOrder({}), ...preferences };
     const plugin = createEditorExtension({}, () => settings, instances);
     const view = new EditorView({ parent: document.body, state: EditorState.create({ doc, extensions: [EditorState.allowMultipleSelections.of(true), history(), editorInfoField, mode.of(editorLivePreviewField), Prec.high(keymap.of(defaultKeymap)), plugin] }) });
     view.coordsAtPos = () => new dom.window.DOMRect(20, 20, 1, 16);
@@ -139,6 +139,15 @@ function hoverLine(view, lineNumber, margin = 40) {
     line.style.paddingLeft = '0';
     line.getBoundingClientRect = () => new dom.window.DOMRect(10 + margin, 25 + lineNumber * 24, 400, 24);
     line.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 10 + margin, clientY: 35 + lineNumber * 24 }));
+}
+function pressSearch(input, key, options = {}) {
+    const event = new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options });
+    input.dispatchEvent(event);
+    return event;
+}
+function filterBlocks(input, value, inputType = 'insertText') {
+    input.value = value;
+    input.dispatchEvent(new dom.window.InputEvent('input', { bubbles: true, inputType }));
 }
 test.afterEach(() => { while (controllers.length) controllers.pop().destroy(); });
 
@@ -168,7 +177,7 @@ test('rapid preference edits refresh immediately and save in order after a faile
 });
 
 test('preferences apply immediately and the command manager preserves global order across searches and navigation', async (ctx) => {
-    const settings = { nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false, customCommands: [], ...normalizeCommandOrder({}) };
+    const settings = { nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false, enableBlockControls: false, customCommands: [], ...normalizeCommandOrder({}) };
     const order = [...settings.commandOrder];
     let saves = 0;
     const tab = new ExampleSettingTab({}, { settings, async saveSettings() { saves++; } });
@@ -185,8 +194,9 @@ test('preferences apply immediately and the command manager preserves global ord
     assert.equal(star.getAttribute('href'), 'https://github.com/Jambo2018/notion-assistant-plugin');
     assert.equal(feedback.getAttribute('href'), star.getAttribute('href') + '/issues');
     const switches = page.querySelectorAll('input[type=checkbox]');
-    assert.deepEqual([...switches].map(s => s.checked), [false, true, true]);
+    assert.deepEqual([...switches].map(s => s.checked), [false, true, true, false]);
     for (const control of switches) control.click();
+    assert.equal(settings.enableBlockControls, true);
     assert.deepEqual([settings.nonEmptyLineDisabled, settings.showPlaceholder, settings.disableSelectionMenu], [true, false, true]);
     assert.equal(page.querySelector('[data-cmd]'), null);
 
@@ -246,7 +256,7 @@ test('searchable settings keep the same values and command manager on newer Obsi
     obsidian.SettingPage = SettingPage;
     t.after(() => { delete obsidian.SettingPage; });
     const settings = {
-        nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false,
+        nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false, enableBlockControls: false,
         customCommands: [], ...normalizeCommandOrder({}),
     };
     const saves = [];
@@ -254,7 +264,8 @@ test('searchable settings keep the same values and command manager on newer Obsi
     document.body.appendChild(tab.containerEl);
     t.after(() => tab.containerEl.remove());
     const [preferences, commands, community] = tab.getSettingDefinitions();
-    assert.equal(preferences.items.length, 3);
+    assert.equal(preferences.items.length, 4);
+    assert.equal(preferences.items[3].name, '块插入与拖动');
     assert(preferences.items.every(item => item.name && item.desc));
     assert.equal(tab.containerEl.childElementCount, 0);
     for (const definition of preferences.items) {
@@ -263,7 +274,8 @@ test('searchable settings keep the same values and command manager on newer Obsi
         row.controlEl.querySelector('input').click();
     }
     assert.deepEqual([settings.nonEmptyLineDisabled, settings.showPlaceholder, settings.disableSelectionMenu], [true, false, true]);
-    assert.equal(saves.length, 3);
+    assert.equal(saves.length, 4);
+    assert.equal(saves[3].enableBlockControls, true);
     const nativePage = commands.page();
     const container = document.body.appendChild(nativePage.containerEl);
     t.after(() => { nativePage.hide(); container.remove(); });
@@ -286,6 +298,51 @@ test('searchable settings keep the same values and command manager on newer Obsi
     assert.equal(community.items[0].searchable, false);
     nativePage.hide();
     assert.equal(Sortable.get(list), null);
+});
+
+test('block controls default off and migrate the drag-only choice without losing other preferences', async () => {
+    const Plugin = load('main').default;
+    const plugin = new Plugin();
+    let persisted;
+    plugin.loadData = async () => persisted;
+    plugin.saveData = async value => { persisted = JSON.parse(JSON.stringify(value)); };
+    for (const [saved, expected] of [
+        [null, false], [{ showPlaceholder: false }, false],
+        [{ enableBlockDragging: true }, true], [{ enableBlockDragging: false }, false],
+        [{ enableBlockDragging: 'true' }, false], [{ enableBlockControls: 'true' }, false],
+        [{ enableBlockDragging: true, enableBlockControls: false }, false],
+        [{ enableBlockDragging: false, enableBlockControls: true }, true],
+    ]) {
+        persisted = saved;
+        await plugin.loadSettings();
+        assert.equal(plugin.settings.enableBlockControls, expected);
+        assert(!Object.hasOwn(plugin.settings, 'enableBlockDragging'));
+    }
+    persisted = { showPlaceholder: false, enableBlockDragging: true };
+    await plugin.loadSettings();
+    for (const value of [true, false]) {
+        plugin.settings.enableBlockControls = value;
+        await plugin.saveSettings();
+        assert(!Object.hasOwn(persisted, 'enableBlockDragging'));
+        await plugin.loadSettings();
+        assert.equal(plugin.settings.enableBlockControls, value);
+        assert.equal(plugin.settings.showPlaceholder, false);
+    }
+});
+
+test('mobile keeps the desktop block preference without offering a handle or switch', ctx => {
+    obsidian.Platform.isMobile = true;
+    ctx.after(() => { obsidian.Platform.isMobile = false; });
+    const { view, controller, settings } = editor('第一段\n\n第二段', { enableBlockControls: true });
+    const tab = new ExampleSettingTab({}, { settings });
+    tab.display();
+    assert.equal(tab.containerEl.querySelectorAll('input[type=checkbox]').length, 3);
+    assert(!tab.containerEl.textContent.includes('块插入与拖动'));
+    hoverLine(view, 1);
+    assert.equal(controller.blockHandle, undefined);
+    assert(!view.dom.classList.contains('ta-editor-block-gutter'));
+    assert.equal(controller.blockDrag, undefined);
+    assert.equal(settings.enableBlockControls, true);
 });
 
 test('the empty line hint follows the cursor and applies preferences per editor', () => {
@@ -540,6 +597,59 @@ test('custom slash commands preserve literal whitespace, adjacent text and undo 
     }
 });
 
+test('the first formula undo skips only the host refresh, including at the start of a note', () => {
+    for (const version of ['1.15.1', '0.15.9']) {
+        for (const source of ['', '正文', '/math']) {
+            obsidian.apiVersion = version;
+            const { view, controller } = editor(source === '/math' ? '' : source);
+            delete obsidian.apiVersion;
+            if (source === '/math') {
+                type(view, '/'); type(view, 'math');
+                assert(press(view, 'Enter').defaultPrevented);
+            } else {
+                select(view, source.length, source.length);
+                controller.run('insert-math');
+            }
+            const formula = text(view);
+            assert.equal(formula, (source === '正文' ? '正文\n' : '') + '$$\n\n$$');
+            if (version === '0.15.9') {
+                view.dispatch({ changes: { from: 0, insert: ' ' } });
+                assert.equal(text(view), ' ' + formula);
+                view.dispatch({ changes: { from: 0, to: 1 } });
+            } else {
+                view.dispatch({ changes: { from: 0, to: 1, insert: formula[0] }, userEvent: 'set' });
+            }
+            assert.equal(text(view), formula);
+            assert(undo(view)); assert.equal(text(view), source);
+            assert(redo(view)); assert.equal(text(view), formula);
+            assert(undo(view)); assert.equal(text(view), source);
+        }
+    }
+});
+
+test('formula refresh handling keeps actual edits, other panes and user spaces undoable', () => {
+    for (const version of ['1.15.1', '0.15.9']) {
+        obsidian.apiVersion = version;
+        const { view, controller } = editor();
+        const other = editor('隔壁段落');
+        delete obsidian.apiVersion;
+        controller.run('insert-math');
+        const formula = text(view);
+        other.view.dispatch({ changes: { from: 0, insert: ' ' } });
+        assert(undo(other.view)); assert.equal(text(other.view), '隔壁段落');
+        view.dispatch({ changes: { from: 0, insert: ' ' }, userEvent: 'input.type' });
+        assert(undo(view)); assert.equal(text(view), formula);
+        assert(undo(view)); assert.equal(text(view), '');
+        controller.run('insert-math');
+        view.dispatch({ changes: { from: 0, to: 1, insert: '新' }, userEvent: 'set' });
+        assert.equal(text(view), '新' + formula.slice(1));
+        assert(undo(view)); assert.equal(text(view), formula);
+        type(view, 'x');
+        assert.equal(text(view), '$$\nx\n$$');
+        assert(undo(view)); assert.equal(text(view), formula);
+    }
+});
+
 test('typing focus, no-results recovery, IME Enter, explicit range and Escape do not swallow input', () => {
     const { view, controller } = editor();
     type(view, '/'); type(view, 'nonesuch');
@@ -566,9 +676,43 @@ test('deleting the slash closes; two editors never share trigger or write target
     assert(!a.controller.commands.isVisible());
 });
 
+test('the settings switch adds just the plus to a blank line between tasks and inserts at that line', ctx => {
+    const source = '- [ ] 甲\n- [ ] 乙\n\n\n- [ ] ';
+    const { view, controller, settings } = editor(source);
+    const tab = new ExampleSettingTab({}, { settings, async saveSettings() { controller.refresh(); } });
+    document.body.appendChild(tab.containerEl);
+    ctx.after(() => { tab.hide(); tab.containerEl.remove(); });
+    tab.display();
+    const toggle = tab.containerEl.querySelectorAll('input[type=checkbox]')[3];
+    const position = view.state.doc.line(3).from;
+    select(view, position, position);
+    hoverLine(view, 3);
+    assert(view.contentDOM.querySelector('.ta-empty-line'));
+    assert.equal(controller.blockHandle, undefined);
+    toggle.click();
+    hoverLine(view, 2);
+    const { button, grip } = controller.blockHandle;
+    assert(!button.hidden && !grip.hidden);
+    hoverLine(view, 3);
+    assert(!button.hidden && grip.hidden);
+    assert(view.scrollDOM.classList.contains('ta-show-empty-hint'));
+    button.click();
+    const input = controller.commands.menu.querySelector('.ta-block-search');
+    filterBlocks(input, '复选框');
+    assert(pressSearch(input, 'Enter').defaultPrevented);
+    assert.equal(text(view), '- [ ] 甲\n- [ ] 乙\n- [ ] \n\n- [ ] ');
+    assert.equal(view.state.selection.main.head, position + '- [ ] '.length);
+    assert(undo(view));
+    assert.equal(text(view), source);
+    toggle.click();
+    hoverLine(view, 3);
+    assert.equal(controller.blockHandle, undefined);
+    assert(view.contentDOM.querySelector('.ta-empty-line'));
+});
+
 test('the left plus opens the existing menu for the hovered block and inserts in one undo step', () => {
     const original = '保留光标所在段落\n\n> 引用\n> 续行';
-    const { view, controller, settings } = editor(original);
+    const { view, controller, settings } = editor(original, { enableBlockControls: true });
     const command = { id: 'custom:snippet', name: '文本片段', text: '片段' };
     settings.customCommands = [command];
     settings.commandOrder = [command.id, 'insert-heading2', ...settings.commandOrder.filter(id => id !== 'insert-heading2')];
@@ -576,7 +720,10 @@ test('the left plus opens the existing menu for the hovered block and inserts in
     const button = controller.blockHandle.button;
     hoverLine(view, 4);
     assert(!button.hidden);
-    assert(parseFloat(controller.blockHandle.element.style.left) + 28 < 50);
+    assert(!button.hasAttribute('title'));
+    assert.equal(button.getAttribute('aria-label'), '插入块');
+    assert(!controller.blockHandle.grip.hidden);
+    assert.equal(parseFloat(controller.blockHandle.element.style.left) + 28, 48);
     button.click();
     assert.equal(button.getAttribute('aria-expanded'), 'true');
     assert.equal(controller.commands.menu.getAttribute('aria-label'), '插入块');
@@ -584,7 +731,10 @@ test('the left plus opens the existing menu for the hovered block and inserts in
     assert.equal(text(view), original);
     assert.equal(controller.trigger, undefined);
     assert.equal(view.state.selection.main.head, 0);
-    assert(press(view, 'Enter').defaultPrevented);
+    const input = controller.commands.menu.querySelector('input[type=search]');
+    assert.equal(document.activeElement, input);
+    assert(pressSearch(input, 'Enter').defaultPrevented);
+    assert.equal(document.activeElement, view.contentDOM);
     assert.equal(text(view), original + '\n## ');
     assert.equal(view.state.selection.main.head, text(view).length);
     assert(undo(view));
@@ -592,22 +742,120 @@ test('the left plus opens the existing menu for the hovered block and inserts in
     assert.equal(view.state.selection.main.head, 0);
 });
 
+test('block search keeps typing, paste and IME in the menu and inserts only at the hovered block', async () => {
+    const source = '旧段落\n\n目标';
+    const { view, controller, settings } = editor(source, { enableBlockControls: true });
+    select(view, 1, 1);
+    settings.cmdsSorting = ['insert-heading1', 'insert-heading2'];
+    hoverLine(view, 3);
+    controller.blockHandle.button.click();
+    await Promise.resolve(); // editor blur must leave the search open
+    const menu = controller.commands.menu;
+    const input = menu.querySelector('.ta-block-search');
+    const list = menu.querySelector('.ta-command-results');
+    assert.equal(document.activeElement, input);
+    assert.equal(input.getAttribute('aria-controls'), list.id);
+    assert.equal(list.getAttribute('role'), 'listbox');
+    const down = new dom.window.MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    input.dispatchEvent(down);
+    assert(!down.defaultPrevented);
+    const selected = () => list.querySelector('[aria-selected=true]');
+    assert.equal(input.getAttribute('aria-activedescendant'), selected().id);
+    Object.defineProperty(list, 'clientHeight', { value: 32 });
+    Object.defineProperties(list.children[1], { offsetTop: { value: 32 }, offsetHeight: { value: 32 } });
+    assert(pressSearch(input, 'ArrowDown').defaultPrevented);
+    assert.equal(list.scrollTop, 32);
+    assert.equal(selected().querySelector('.ta-command-label').textContent, '标题 2');
+    assert.equal(input.getAttribute('aria-activedescendant'), selected().id);
+    assert(pressSearch(input, 'ArrowUp').defaultPrevented);
+    assert.equal(list.scrollTop, 0);
+    assert(!pressSearch(input, 'ArrowLeft').defaultPrevented);
+    const oldRow = selected();
+    list.scrollTop = 140;
+    filterBlocks(input, 'todo');
+    assert(list.textContent.includes('待办提示块'));
+    assert.equal(list.scrollTop, 0);
+    filterBlocks(input, '不存在的命令', 'insertFromPaste');
+    assert(list.textContent.includes('没有匹配项'));
+    assert(!input.hasAttribute('aria-activedescendant'));
+    assert(pressSearch(input, 'Enter').defaultPrevented);
+    oldRow.click();
+    filterBlocks(input, '复选框', 'insertCompositionText');
+    assert(!pressSearch(input, 'Enter', { isComposing: true }).defaultPrevented);
+    assert(!pressSearch(input, 'Enter', { keyCode: 229 }).defaultPrevented);
+    assert(!pressSearch(input, 'Escape', { isComposing: true }).defaultPrevented);
+    controller.refresh();
+    assert.equal(input.value, '复选框');
+    assert.equal(selected().querySelector('.ta-command-label').textContent, '待办');
+    assert.equal(text(view), source);
+    assert.equal(view.state.selection.main.head, 1);
+    assert.equal(document.activeElement, input);
+    assert(pressSearch(input, 'Enter').defaultPrevented);
+    assert.equal(text(view), source + '\n- [ ] ');
+    assert.equal(document.activeElement, view.contentDOM);
+    assert(undo(view));
+    assert.equal(text(view), source);
+    assert.equal(view.state.selection.main.head, 1);
+    assert(redo(view));
+    assert.equal(text(view), source + '\n- [ ] ');
+});
+
+test('block search can find hidden built-ins with only snippets visible and dismiss without editing', () => {
+    const { view, controller, settings } = editor('正文', { enableBlockControls: true });
+    settings.customCommands = Array.from({ length: 5 }, (_, i) => ({ id: 'custom:q' + i, name: '片段' + i, text: '内容' }));
+    settings.cmdsSorting = settings.customCommands.map(command => command.id);
+    settings.commandOrder.unshift(...settings.cmdsSorting);
+    const menu = controller.commands.menu, input = menu.querySelector('.ta-block-search');
+    for (const key of ['Escape', 'Tab']) {
+        hoverLine(view, 1);
+        controller.blockHandle.button.click();
+        assert.equal(input.value, '');
+        assert(!menu.querySelector('.ta-command-row'));
+        assert(menu.querySelector('.ta-empty').textContent.includes('搜索'));
+        filterBlocks(input, '片段');
+        assert(!menu.querySelector('.ta-command-row'));
+        filterBlocks(input, 'h2');
+        assert.equal(menu.querySelector('.ta-command-label').textContent, '标题 2');
+        assert(pressSearch(input, key).defaultPrevented);
+        assert(menu.hidden);
+        assert.equal(document.activeElement, view.contentDOM);
+        assert.equal(undo(view), false);
+    }
+    select(view, 2, 2);
+    type(view, '/');
+    assert(!menu.hidden && input.hidden);
+    assert.equal(menu.getAttribute('role'), 'listbox');
+    assert.equal(document.activeElement, view.contentDOM);
+    assert.equal(menu.querySelectorAll('.ta-command-row').length, 5);
+});
+
 test('block insertion stays in the hovered split and dismisses stale targets', () => {
-    const a = editor('第一窗'), b = editor('- 父\n  - 子\n- 同级');
+    const a = editor('第一窗'), b = editor('- 父\n  - 子\n- 同级', { enableBlockControls: true });
     a.view.focus();
     const handle = b.controller.blockHandle.button;
     hoverLine(b.view, 2, 16);
     assert(handle.hidden);
-    hoverLine(b.view, 2);
+    hoverLine(b.view, 2, 30);
     assert(!handle.hidden);
     b.view.contentDOM.querySelectorAll('.cm-line')[1].style.paddingLeft = '48px';
     b.view.dom.dispatchEvent(new dom.window.MouseEvent('pointerleave'));
     const nestedLine = b.view.contentDOM.querySelectorAll('.cm-line')[1];
     nestedLine.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true }));
+    assert(b.controller.blockHandle.grip.hidden);
+    assert(parseFloat(b.controller.blockHandle.element.style.left) + 24 < nestedLine.getBoundingClientRect().left);
+    b.view.dom.dispatchEvent(new dom.window.MouseEvent('pointerleave'));
+    hoverLine(b.view, 2);
+    assert(!b.controller.blockHandle.grip.hidden);
     assert(parseFloat(b.controller.blockHandle.element.style.left) + 28 < nestedLine.getBoundingClientRect().left);
     handle.click();
-    assert.equal(document.activeElement, b.view.contentDOM);
+    const input = b.controller.commands.menu.querySelector('.ta-block-search');
+    assert.equal(document.activeElement, input);
     assert(!a.controller.commands.isVisible());
+    a.view.focus();
+    assert(!b.controller.commands.isVisible());
+    assert.equal(document.activeElement, a.view.contentDOM);
+    hoverLine(b.view, 2);
+    handle.click();
     const pending = b.controller.commands.menu.querySelector('[aria-label="在下方插入待办"]');
     assert(pending);
     b.view.dispatch({ effects: infoEffect.of({ file: { path: 'second.md' } }) });
@@ -616,13 +864,69 @@ test('block insertion stays in the hovered split and dismisses stale targets', (
     assert.equal(text(b.view), '- 父\n  - 子\n- 同级');
     hoverLine(b.view, 2);
     handle.click();
+    filterBlocks(input, '复选框');
     b.controller.commands.menu.querySelector('[aria-label="在下方插入待办"]').click();
     assert.equal(text(a.view), '第一窗');
     assert.equal(text(b.view), '- 父\n  - 子\n  - [ ] \n- 同级');
+    assert.equal(document.activeElement, b.view.contentDOM);
+});
+
+test('one switch mounts and removes the plus, grip, gutter and previews, invalidating old commands', () => {
+    const source = '第一段\n\n第二段';
+    const { view, controller, settings } = editor(source);
+    const toggle = enabled => { settings.enableBlockControls = enabled; controller.refresh(); };
+    const assertMounted = enabled => {
+        assert.equal(view.dom.classList.contains('ta-editor-block-gutter'), enabled);
+        for (const selector of ['.ta-block-controls', '.ta-block-drop']) {
+            assert.equal(document.querySelectorAll(selector).length, enabled ? 1 : 0);
+        }
+    };
+    hoverLine(view, 1);
+    assertMounted(false);
+    toggle(true);
+    hoverLine(view, 1);
+    assertMounted(true);
+    const { button, grip } = controller.blockHandle;
+    assert(!button.hidden && !grip.hidden);
+    button.click();
+    const menu = controller.commands.menu, input = menu.querySelector('.ta-block-search');
+    filterBlocks(input, 'h2');
+    const staleRow = menu.querySelector('.ta-command-row');
+    toggle(false);
+    assertMounted(false);
+    assert(menu.hidden);
+    staleRow.click();
+    button.click();
+    assert(!pressSearch(input, 'Enter').defaultPrevented);
+    assert(!pressSearch(grip, 'ArrowDown').defaultPrevented);
+    assert.equal(text(view), source);
+    assert(!undo(view));
+    toggle(true);
+    controller.refresh();
+    hoverLine(view, 1);
+    assertMounted(true);
+    button.click();
+    assert(menu.hidden);
+    assert(!pressSearch(grip, 'ArrowDown').defaultPrevented);
+    assert(pressSearch(controller.blockHandle.grip, 'ArrowDown').defaultPrevented);
+    assert.equal(text(view), '第二段\n\n第一段');
+    assert(undo(view)); assert.equal(text(view), source);
+});
+
+test('turning off block controls does not dismiss the slash menu or hide the empty-line hint', () => {
+    const { view, controller, settings } = editor('', { enableBlockControls: true });
+    type(view, '/');
+    type(view, 'h2');
+    settings.enableBlockControls = false;
+    controller.refresh();
+    assert(controller.commands.isVisible());
+    assert(press(view, 'Enter').defaultPrevented);
+    assert.equal(text(view), '## ');
+    assert(view.scrollDOM.classList.contains('ta-show-empty-hint'));
 });
 
 test('block controls align with the first text row below heading padding', () => {
-    const { view, controller } = editor('## 标题');
+    const { view, controller } = editor('## 标题', { enableBlockControls: true });
     hoverLine(view, 1);
     const line = view.contentDOM.querySelector('.cm-line');
     line.style.paddingTop = '18px';
@@ -637,12 +941,11 @@ test('block controls align with the first text row below heading padding', () =>
 
 test('block drag follows the pointer, highlights the whole source, and can be canceled or undone', () => {
     const original = '第一段\n第二行\n\n> 引用\n> 续行\n\n最后一段';
-    const { view, controller } = editor(original);
+    const { view, controller, settings } = editor(original, { enableBlockControls: true });
     const other = editor('另一面板');
     hoverLine(view, 1);
     const grip = controller.blockHandle.grip;
-    const marker = document.body.querySelectorAll('.ta-block-drop');
-    const dropLine = marker[marker.length - 2];
+    const dropLine = controller.blockDrag.marker;
     const preview = controller.blockDrag.preview;
     const highlight = controller.blockDrag.highlight;
     assert(!grip.hidden);
@@ -729,6 +1032,21 @@ test('block drag follows the pointer, highlights the whole source, and can be ca
     assert(undo(view));
     assert.equal(text(view), original);
     assert.equal(view.state.selection.main.head, 0);
+
+    hoverLine(view, 1);
+    drag();
+    assert(!dropLine.hidden);
+    settings.enableBlockControls = false;
+    controller.refresh();
+    pointer('pointerup', 90, 205);
+    assertCleared();
+    assert(!dropLine.isConnected && !preview.isConnected && !highlight.isConnected);
+    assert(grip.hidden && !grip.isConnected);
+    assert.equal(controller.blockHandle, undefined);
+    pointer('pointerdown', 25, 47);
+    assert(!grip.classList.contains('is-pressed'));
+    assert.equal(text(view), original);
+    assert(!undo(view));
 });
 
 test('a slash-only heading inserts after adjacent lines or a task by keyboard or mouse', () => {
@@ -1177,6 +1495,36 @@ test('bookmark cancellation and stale async document never mutate either file; v
     assert(undo(view)); assert.equal(text(view), '/bookmark');
 });
 
+test('delayed bookmark insertion never steals focus from the other split', async () => {
+    for (const entry of ['slash', 'plus']) {
+        const a = editor('目标', { enableBlockControls: entry === 'plus' }), b = editor('另一个文件');
+        b.view.dispatch({ effects: infoEffect.of({ file: { path: 'other.md' }, editor: {} }) });
+        a.view.focus();
+        if (entry === 'slash') {
+            select(a.view, 2, 2);
+            type(a.view, '/');
+            type(a.view, '书签');
+            press(a.view, 'Enter');
+        } else {
+            hoverLine(a.view, 1);
+            a.controller.blockHandle.button.click();
+            a.controller.commands.menu.querySelector('[aria-label="在下方插入网页书签"]').click();
+        }
+        const original = text(a.view);
+        submit('https://example.com');
+        b.view.focus();
+        type(b.view, '输入');
+        requests.shift()('<title>标题</title>');
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(document.activeElement, b.view.contentDOM);
+        assert.equal(text(b.view), '输入另一个文件');
+        assert.equal(b.view.state.selection.main.head, 2);
+        assert(text(a.view).includes('title:标题'));
+        assert(undo(a.view));
+        assert.equal(text(a.view), original);
+    }
+});
+
 test('a failed metadata request still inserts a usable URL-only bookmark in one undo step', async t => {
     t.mock.method(obsidian, 'request', async () => { throw new Error('offline'); });
     t.mock.method(console, 'warn', () => {});
@@ -1434,4 +1782,49 @@ test('configured languages resolve regional aliases and keep interpolation keys 
             assert.deepEqual(variables(locale.messages[key]), variables(english), `${locale.id}: ${key}`);
         }
     }
+});
+
+test('grip arrows cannot enter properties, equations or comments and keep IDs with their owner', () => {
+    const move = (source, line, key, expected) => {
+        const { view, controller } = editor(source, { enableBlockControls: true });
+        hoverLine(view, line);
+        const grip = controller.blockHandle.grip;
+        assert(!grip.hidden, source);
+        grip.focus();
+        const event = new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        grip.dispatchEvent(event);
+        assert(event.defaultPrevented);
+        assert.equal(text(view), expected ?? source);
+        if (expected) {
+            assert(undo(view));
+            assert.equal(text(view), source);
+            assert(redo(view));
+            assert.equal(text(view), expected);
+        } else assert(!undo(view));
+    };
+    for (const region of ['---\ntitle: A\n---', '---\n---', '%%\n秘密\n\n续行\n%%', '$$\nx\n\ny\n$$']) {
+        move(region + '\n\nBody', region.split('\n').length + 2, 'ArrowUp');
+    }
+    move('第一段\n\n%%\n注释\n\n尾注\n%%', 1, 'ArrowDown');
+    const referenced = '> 引用\n\n^q-1', next = '其他';
+    move(referenced + '\n\n' + next, 1, 'ArrowDown', next + '\n\n' + referenced);
+    move(referenced + '\n\n' + next, 5, 'ArrowUp', next + '\n\n' + referenced);
+    const { view, controller } = editor('正文\n%%\n\n秘密\n\n%%\n\n公开', { enableBlockControls: true });
+    hoverLine(view, 1);
+    assert(controller.blockHandle.button.hidden);
+    assert(controller.blockHandle.grip.hidden);
+});
+
+test('plus insertion preserves the referenced quote and its ID across undo and redo', () => {
+    const quote = '> 引用\n\n^q-1', source = quote + '\n\n其他';
+    const { view, controller } = editor(source, { enableBlockControls: true });
+    hoverLine(view, 1);
+    controller.blockHandle.button.click();
+    controller.commands.menu.querySelector('[aria-label="在下方插入笔记提示块"]').click();
+    const result = quote + '\n\n> [!NOTE]\n> \n\n其他';
+    assert.equal(text(view), result);
+    assert(undo(view));
+    assert.equal(text(view), source);
+    assert(redo(view));
+    assert.equal(text(view), result);
 });

@@ -497,6 +497,10 @@
 .markdown-source-view.mod-cm6 .ta-editor-block-gutter .cm-sizer {
     padding-inline-start: 22px;
 }
+/* Older Live Preview versions place the content container directly in the scroller. */
+.ta-editor-block-gutter > .cm-scroller > .cm-contentContainer > .cm-content {
+    margin-inline-start: 26px;
+}
 .ta-block-controls {
     position: fixed;
     z-index: calc(var(--layer-popover, 100) - 1);
@@ -511,6 +515,7 @@
     box-sizing: border-box;
     width: 24px;
     height: 24px;
+    margin: 0;
     padding: 0;
     color: var(--text-muted);
     background: var(--ta-surface);
@@ -646,6 +651,14 @@
     flex-direction: column;
     width: 240px;
     overflow: hidden;
+}
+
+.ta-command input.ta-block-search {
+    flex-shrink: 0;
+    margin: 2px 2px 5px;
+    width: auto;
+    min-width: 0;
+    font: inherit;
 }
 
 .ta-command-hint {

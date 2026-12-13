@@ -25,6 +25,7 @@
 import { parser, GFM } from '@lezer/markdown';
 import { TreeFragment } from '@lezer/common';
 import type { SyntaxNode, Tree } from '@lezer/common';
+import { attachedBlockId, blockWithIdEnd, isBlockId, precedesBlockId, preservesProtectedLines, touchesProtectedLines } from './obsidian-blocks';
 
 const markdown = parser.configure(GFM);
 let cachedText = '', cachedTree = markdown.parse('');
@@ -46,15 +47,10 @@ function ancestors(text: string, pos: number, syntax = tree(text)): SyntaxNode[]
     for (let n: SyntaxNode | null = syntax.resolveInner(pos, -1); n; n = n.parent) nodes.push(n);
     return nodes;
 }
-export function protectedAt(text: string, pos: number, inline = true, syntax?: Tree) {
-    // Frontmatter and Obsidian math are not part of the CommonMark grammar.
-    if (/^---\r?\n/.test(text)) {
-        const end = text.indexOf('\n---', 4);
-        if (end < 0 || pos <= end + 4) return true;
-    }
-    const before = text.slice(0, lineRange(text, pos).from);
-    if ((before.match(/^\s*\$\$\s*$/gm)?.length ?? 0) % 2 || (before.match(/%%/g)?.length ?? 0) % 2) return true;
+export function protectedAt(text: string, pos: number, inline = true, syntax = tree(text)) {
+    if (touchesProtectedLines(text, syntax, pos)) return true;
     const line = lineRange(text, pos);
+    if (/^[ \t]*\^[a-zA-Z0-9-]+[ \t]*\r?$/.test(line.text)) return true;
     if (inline && (line.text.includes('[[') || line.text.includes(']]') || line.text.includes('%%') || line.text.includes('$'))) return true;
     return ancestors(text, pos, syntax).some(n => inline ? /Code|HTML|Link|Image|Autolink/.test(n.name) : /^(FencedCode|CodeBlock|HTMLBlock)$/.test(n.name));
 }
@@ -108,7 +104,7 @@ function conversionSource(text: string, from: number, to: number, syntax: Tree):
     if (nodes.some(node => node.name === 'HorizontalRule')) return { reason: 'thematicBreak' };
     const node = nodes.find(n => textBlockNode.test(n.name)) ?? nodes.find(n =>
         n.name === 'ListItem' && n.firstChild?.name === 'ListMark' && !n.firstChild.nextSibling);
-    if (!node || protectedAt(text, probe, false, syntax)
+    if (!node || protectedAt(text, probe, false, syntax) || touchesProtectedLines(text, syntax, node.from, node.to)
         || nodes.some(n => /^(Blockquote|Table|FencedCode|CodeBlock|HTMLBlock)$/.test(n.name))) {
         return { reason: 'unsupportedConversion' };
     }
@@ -397,12 +393,21 @@ function parseReplacement(text: string, from: number, to: number, insert: string
     return { updated, syntax: markdown.parse(updated, fragments) };
 }
 
-function slashBlockFits(text: string, change: BlockChange, start: number, end: number, container: SyntaxNode, retained?: Pick<SyntaxNode, 'name' | 'from' | 'to'>) {
+function slashBlockFits(text: string, change: BlockChange, start: number, end: number, container: SyntaxNode,
+    command: string, retained?: Pick<SyntaxNode, 'name' | 'from' | 'to'>, following?: SyntaxNode) {
     const { updated, syntax } = parseReplacement(text, change.from, change.to, change.insert);
     if (retained && !ancestors(updated, retained.from + 1, syntax).some(node =>
         node.name === retained.name && node.from === retained.from && node.to === retained.to)) return false;
+    if (following) {
+        const delta = change.from + change.insert.length - change.to;
+        const next = ancestors(updated, following.from + delta + 1, syntax).find(node =>
+            node.name === 'ListItem' && node.from === following.from + delta && node.to === following.to + delta);
+        const owner = next?.parent?.parent;
+        if (owner?.name !== container.name || owner.from !== container.from) return false;
+    }
     const line = lineRange(updated, start);
     return ancestors(updated, start + 1, syntax).some(node => {
+        if (command === 'insert-table' && node.name !== 'Table') return false;
         if (node.from < line.from || node.from > start || updated.slice(node.from, start).trim() || node.to > end || /^(BulletList|OrderedList)$/.test(node.name)) return false;
         const parent = node.name === 'ListItem' ? node.parent?.parent : node.parent;
         return parent?.name === container.name && parent.from === container.from;
@@ -410,7 +415,7 @@ function slashBlockFits(text: string, change: BlockChange, start: number, end: n
 }
 
 function listMarker(text: string) {
-    return /^\s*([-+*]|\d{1,9}[.)])(?=[ \t])/.exec(text)?.[1].replace(/^\d+/, '');
+    return /^\s*([-+*]|\d{1,9}[.)])(?=[ \t]|$)/.exec(text)?.[1].replace(/^\d+/, '');
 }
 
 function preservesFollowingNumbers(text: string, item: SyntaxNode | undefined, marker: string | undefined) {
@@ -460,6 +465,7 @@ function insertHeadingAtListContinuation(text: string, line: ReturnType<typeof l
 function activeSlashLine(text: string, trigger: Trigger) {
     if (text.slice(trigger.from, trigger.to) !== '/' + trigger.query) return null;
     const line = lineRange(text, trigger.from);
+    if (precedesBlockId(text, line.to) && !text.slice(line.from, trigger.from).trim()) return null;
     return trigger.to === line.to && !protectedAt(text, trigger.from + 1) ? line : null;
 }
 
@@ -475,6 +481,7 @@ interface BlockInsertPlan {
     container: SyntaxNode;
     indent: string;
     item?: SyntaxNode;
+    following?: SyntaxNode;
     retained?: Pick<SyntaxNode, 'name' | 'from' | 'to'>;
     tail: string;
     before: string;
@@ -483,6 +490,28 @@ interface BlockInsertPlan {
 
 export interface BlockInsertTarget extends BlockInsertPlan {
     retained?: SyntaxNode;
+}
+
+// A standalone ID following the last item belongs to the list as a whole.
+function idAfterBlock(text: string, block: SyntaxNode) {
+    const owner = block.name === 'ListItem' && !block.nextSibling ? block.parent : block;
+    return owner && attachedBlockId(text, owner);
+}
+
+// Only the space directly between two siblings belongs to the list itself.
+// A blank inside an item (before a child or continuation) has a different owner.
+function listGapTarget(text: string, line: ReturnType<typeof lineRange>, syntax: Tree): BlockInsertTarget | null {
+    const list = syntax.resolveInner(line.from, -1);
+    const container = list.parent;
+    if (!listNode.test(list.name) || !container || !/^(Document|ListItem)$/.test(container.name)) return null;
+    const item = list.childBefore(line.from), following = list.childAfter(line.to);
+    if (item?.name !== 'ListItem' || following?.name !== 'ListItem'
+        || item.to >= line.from || following.from <= line.to) return null;
+    const left = item.firstChild, right = following.firstChild;
+    if (left?.name !== 'ListMark' || right?.name !== 'ListMark') return null;
+    const indent = text.slice(lineRange(text, left.from).from, left.from);
+    if (/[^ \t]/.test(indent) || indent !== text.slice(lineRange(text, right.from).from, right.from)) return null;
+    return { from: line.from, to: line.to, container, indent, item, following, tail: '', before: '', allowBlankBefore: true };
 }
 
 /** Resolve the entire hovered paragraph, quote, or list item, including its children. */
@@ -494,8 +523,9 @@ export function blockInsertTarget(text: string, position: number): BlockInsertTa
     if (protectedAt(text, probe, false, syntax) || /^(?:\$\$|%%)/.test(text.slice(start, line.to))) return null;
     const nodes = ancestors(text, probe, syntax);
     if (!line.text.trim()) {
-        // Blank lines inside a list, quote, table or other block belong to its structure.
-        if (line.text || nodes.some(node => node.type.is('Block') && node.name !== 'Document')) return null;
+        if (precedesBlockId(text, line.to)) return null;
+        if (nodes.some(node => node.type.is('Block') && node.name !== 'Document')) return listGapTarget(text, line, syntax);
+        if (line.text) return null;
         return { from: line.from, to: line.to, container: syntax.topNode, indent: '', tail: '', before: '', allowBlankBefore: true };
     }
     if (nodes.some(node => node.name === 'Table')) return null;
@@ -507,10 +537,26 @@ export function blockInsertTarget(text: string, position: number): BlockInsertTa
     if (!container || !/^(Document|ListItem)$/.test(container.name)) return null;
     const indent = text.slice(lineRange(text, block.from).from, block.from);
     if (/[^ \t]/.test(indent)) return null;
-    const end = lineRange(text, block.to - 1).to;
-    // A source construct beginning outside the parser's block can swallow the insertion.
-    if (protectedAt(text, end, false, syntax) || /^\s*\$\$/.test(lineRange(text, end).text)) return null;
-    return { from: end, to: end, container, indent, item, retained: block, tail: '', before: '\n', allowBlankBefore: true };
+    const id = idAfterBlock(text, block);
+    const end = lineRange(text, (id ?? block).to - 1).to;
+    if (touchesProtectedLines(text, syntax, block.from, end) || precedesBlockId(text, end)
+        || protectedAt(text, block.from, false, syntax)) return null;
+    return { from: end, to: end, container, indent, item, retained: block, tail: '', before: id ? '\n\n' : '\n', allowBlankBefore: true };
+}
+
+// Typing /query can turn the first blank into a lazy list continuation. Mask it
+// once per menu, preserving offsets for the next item and any trailing block ID.
+const slashGaps = new WeakMap<Tree, { from: number; target: BlockInsertTarget | null }>();
+function slashListGap(text: string, line: ReturnType<typeof lineRange>) {
+    const syntax = tree(text);
+    const cached = slashGaps.get(syntax);
+    if (cached?.from === line.from) return cached.target;
+    const nextItem = /(?:[ \t]*\n)+[ \t]*(?:[-+*]|\d{1,9}[.)])(?=[ \t\n]|$)/y;
+    nextItem.lastIndex = line.to;
+    const target = nextItem.test(text) ? listGapTarget(text, line,
+        parseReplacement(text, line.from, line.to, ' '.repeat(line.text.length), syntax).syntax) : null;
+    slashGaps.set(syntax, { from: line.from, target });
+    return target;
 }
 
 export function slashEdit(text: string, trigger: Trigger, command: string, template: string, action: SlashAction = 'insert', cursorOffset = template.length): Edit | null {
@@ -525,10 +571,21 @@ export function slashEdit(text: string, trigger: Trigger, command: string, templ
         if (!edit || edit.from > trigger.from || edit.to < trigger.from) return null;
         return { ...edit, to: edit.to + trigger.to - trigger.from };
     }
+    const indent = /^[ \t]*/.exec(line.text)![0];
+    if (trigger.from === line.from + indent.length) {
+        const gap = slashListGap(text, line);
+        if (gap && (!indent || indent === gap.indent)) {
+            const edit = planBlockInsert(text, gap, command, template, cursorOffset);
+            // Keep the existing indented heading fallback for automatic numbering.
+            if (edit || !target?.startsWith('heading') || preservesFollowingNumbers(text, gap.item, undefined)) return edit;
+            const continuation = slashBlock(text, trigger, line);
+            return continuation?.listContinuation
+                ? insertHeadingAtListContinuation(text, line, continuation.container, indent, template, target) : null;
+        }
+    }
     const location = slashBlock(text, trigger, line);
     if (!location) return null;
     const { block, container, item, listContinuation } = location;
-    const indent = /^[ \t]*/.exec(line.text)![0];
     if (listContinuation) {
         // A slash on its own line can become a title without rewriting the list item.
         if (!target?.startsWith('heading') || trigger.from !== line.from + indent.length) return null;
@@ -536,21 +593,53 @@ export function slashEdit(text: string, trigger: Trigger, command: string, templ
     }
     if (item && !hasContent && item.to !== line.to) return null;
     if (!item && hasContent && block.to !== line.to) return null;
-    const before = hasContent ? '\n' : '';
+    const id = hasContent && idAfterBlock(text, block);
+    const before = id ? '\n\n' : hasContent ? '\n' : '';
     // Keep a list item's continuation and children before a new sibling block.
     const from = hasContent ? trigger.from : line.from;
     const afterItem = item && hasContent && item.to > line.to ? item : undefined;
-    const to = afterItem ? lineRange(text, afterItem.to - 1).to : trigger.to;
+    const to = id ? lineRange(text, id.to - 1).to : afterItem ? lineRange(text, afterItem.to - 1).to : trigger.to;
+    if (precedesBlockId(text, to) || touchesProtectedLines(text, tree(text), from, to)) return null;
     const tail = text.slice(trigger.to, to);
     const retained = afterItem && { name: afterItem.name, from: afterItem.from, to: afterItem.to - (trigger.to - trigger.from) };
     return planBlockInsert(text, { from, to, container, indent, item, retained, tail, before,
         allowBlankBefore: hasContent || block.from < line.from }, command, template, cursorOffset);
 }
 
-export function planBlockInsert(text: string, plan: BlockInsertPlan, command: string, template: string, cursorOffset: number): Edit | null {
+// Obsidian's reading view needs blank lines around a table and between a list
+// and a sibling quote, callout or equation, even when GFM parses separate blocks.
+export function blockLayout(text: string, command: string, template: string, previousEnd: number, nextStart: number, container?: SyntaxNode, gapItem?: SyntaxNode) {
+    const afterList = previousEnd > 0 && (command === 'insert-math' || template.startsWith('> '))
+        && (gapItem ?? ancestors(text, previousEnd).find(node => node.name === 'ListItem'));
+    const table = command === 'insert-table';
+    const separate = table || (afterList && !sameNode(afterList, container));
+    const needsSeparator = separate && nextStart < text.length && lineRange(text, nextStart).text.trim();
+    return {
+        // A leading --- starts the note's properties rather than a horizontal rule.
+        template: command === 'insert-divide' && previousEnd < 0 ? '***\n' : template,
+        before: separate && previousEnd > 0 && lineRange(text, previousEnd).text.trim() ? '\n' : '',
+        // A caret on the final pipe activates Obsidian's cell editor and consumes Undo.
+        // Reuse the following line break, creating one only at the end of the note.
+        after: needsSeparator || (table && nextStart > text.length) ? '\n' : '',
+        cursorAdvance: table ? 1 : 0,
+    };
+}
+
+export function planBlockInsert(text: string, plan: BlockInsertPlan, command: string, original: string, cursorOffset: number): Edit | null {
     const { from, to, container, indent, item, retained, tail, before, allowBlankBefore } = plan;
+    const gapItem = plan.following ? item : undefined;
+    const layout = blockLayout(text, command, original, before ? to : from - 1, to + 1, container, gapItem);
+    let { template } = layout;
+    if (gapItem) {
+        const mark = listMarker(lineRange(text, gapItem.from).text);
+        if ((mark === '*' || mark === '+') && (command === 'insert-todo' || command === 'insert-bulletList')) template = mark + template.slice(1);
+        if (mark === ')' && command === 'insert-numberList') template = template.replace('1.', '1)');
+    }
     const marker = listMarker(template);
     if (!preservesFollowingNumbers(text, item, marker)) return null;
+    // Splitting a referenced list would silently retarget its ID to the tail.
+    if (item?.nextSibling && item.parent && attachedBlockId(text, item.parent)
+        && marker !== listMarker(lineRange(text, item.from).text)) return null;
     const nextHasContent = to < text.length && !!lineRange(text, to + 1).text.trim();
     const after = nextHasContent && !template.endsWith('\n') ? '\n' : '';
     const indentLines = (value: string) => value.replace(/\n(?=[\s\S])/g, '\n' + indent);
@@ -564,11 +653,13 @@ export function planBlockInsert(text: string, plan: BlockInsertPlan, command: st
     const tryInsert = (preceding: string, following: string): Edit | null => {
         const prefix = tail + preceding + indent;
         const start = from + prefix.length;
-        const fits = (body: string) => slashBlockFits(text, { from, to, insert: prefix + body + following }, start, start + body.length, container, retained);
+        const fits = (body: string) => slashBlockFits(text, { from, to, insert: prefix + body + following },
+            start, start + body.length, container, command, retained ?? gapItem, plan.following);
         if (!fits(probe) || (filledProbe && !fits(filledProbe))) return null;
-        const cursor = start + offset;
+        const cursor = start + offset + layout.cursorAdvance;
         return { from, to, insert: prefix + indentedTemplate + following, anchor: cursor, head: cursor };
     };
+    if (layout.before || layout.after) return tryInsert(before.endsWith('\n\n') ? before : before + layout.before, layout.after);
     const compact = tryInsert(before, '') ?? (after ? tryInsert(before, after) : null);
     if (compact || !allowBlankBefore) return compact;
     const separated = before + '\n';
@@ -588,13 +679,26 @@ export function blockDropTarget(source: SyntaxNode, hovered: SyntaxNode): Syntax
     return null;
 }
 
+function codeContents(text: string, item: SyntaxNode) {
+    const parts: string[] = [];
+    item.cursor().iterate(node => {
+        if (node.name === 'CodeText') parts.push(text.slice(node.from, node.to));
+    });
+    return parts;
+}
+
 function blockMoveMatches(text: string, updated: string, originalParent: SyntaxNode, root: SyntaxNode,
     expected: readonly { node: SyntaxNode; raw: string }[]) {
     const path: SyntaxNode[] = [];
     for (let node: SyntaxNode | null = originalParent; node; node = node.parent) path.unshift(node);
     let parsed: SyntaxNode | null = root;
-    const unchanged = (previous: { node: SyntaxNode; raw: string }, next: SyntaxNode) =>
-        previous.raw === updated.slice(next.from, next.to) && previous.node.toString() === next.toString();
+    const unchanged = ({ node, raw }: { node: SyntaxNode; raw: string }, next: SyntaxNode) => {
+        if (raw !== updated.slice(next.from, next.to) || node.toString() !== next.toString()) return false;
+        if (node.name !== 'ListItem' || raw === text.slice(node.from, node.to)) return true;
+        // The same tree shape can still hide a changed leading space in a code block.
+        const before = codeContents(text, node), after = codeContents(updated, next);
+        return before.length === after.length && before.every((value, i) => value === after[i]);
+    };
 
     for (let depth = 0; depth < path.length; depth++) {
         if (parsed?.name !== path[depth].name) return false;
@@ -619,12 +723,53 @@ function blockMoveMatches(text: string, updated: string, originalParent: SyntaxN
     return false;
 }
 
+function renumberMovedItem(text: string, item: SyntaxNode, marker: string) {
+    const mark = item.firstChild!;
+    const prefix = text.slice(item.from, mark.from) + marker;
+    const body = text.slice(mark.to, item.to);
+    const oldWidth = mark.to - mark.from;
+    if (oldWidth === marker.length || !body.includes('\n')) return prefix + body;
+
+    const first = lineRange(text, mark.from);
+    const indent = indentColumns(text.slice(first.from, mark.from));
+    const gap = /^[ \t]*/.exec(body)![0];
+    const contentColumn = (width: number) => {
+        const end = indent + width;
+        const start = indentColumns(' '.repeat(end) + gap);
+        // Empty items and indented code use just one column after the list marker.
+        return mark.to + gap.length === first.to || start > end + 4 ? end + 1 : start;
+    };
+    const base = contentColumn(oldWidth), delta = contentColumn(marker.length) - base;
+    if (!delta) return prefix + body;
+    return prefix + body.replace(/\n([ \t]+)/g, (match, whitespace: string, offset: number) => {
+        const start = mark.to + offset + 1;
+        const leaf = item.resolve(start + whitespace.length, -1);
+        // Keep literal code whitespace, including tabs, separate from list indentation.
+        const length = leaf.name === 'CodeText' ? Math.max(0, leaf.from - start) : whitespace.length;
+        const columns = indentColumns(whitespace.slice(0, length));
+        if (columns < base) return match; // Unindented lazy continuation.
+        return '\n' + ' '.repeat(columns + delta) + whitespace.slice(length);
+    });
+}
+
 /** Reorder line slices, then require the parsed Markdown to differ only by that sibling order. */
 export function moveBlockEdit(text: string, source: SyntaxNode, target: SyntaxNode, side: DropSide): Edit | null {
     const parent = source.parent;
     if (!parent || !target.parent || !sameNode(parent, target.parent) || sameNode(source, target)) return null;
+    const syntax = tree(text);
+    if (touchesProtectedLines(text, syntax, source.from, source.to)
+        || touchesProtectedLines(text, syntax, target.from, target.to)) return null;
+    // Reorder each block with its ID and the original whitespace between them.
+    // The parser still sees two nodes, so expand them again for validation.
     const siblings: SyntaxNode[] = [];
-    for (let node = parent.firstChild; node; node = node.nextSibling) siblings.push(node);
+    const ids = new Map<number, SyntaxNode>();
+    for (let node = parent.firstChild; node; node = node.nextSibling) {
+        const previous = siblings[siblings.length - 1];
+        if (previous && isBlockId(text, node)) {
+            if (ids.has(previous.from)) return null;
+            ids.set(previous.from, node);
+        } else siblings.push(node);
+    }
     const sourceIndex = siblings.findIndex(node => sameNode(node, source));
     const targetIndex = siblings.findIndex(node => sameNode(node, target));
     if (sourceIndex < 0 || targetIndex < 0) return null;
@@ -633,27 +778,30 @@ export function moveBlockEdit(text: string, source: SyntaxNode, target: SyntaxNo
 
     const first = Math.min(sourceIndex, destination), last = Math.max(sourceIndex, destination);
     const slots = siblings.slice(first, last + 1).map(node => ({
-        node, from: lineRange(text, node.from).from, to: lineRange(text, node.to - 1).to,
+        node, from: lineRange(text, node.from).from, to: lineRange(text, blockWithIdEnd(text, node) - 1).to,
     }));
     if (slots.some(({ node, from, to }, i) => !node.type.is('Block') || /[^ \t]/.test(text.slice(from, node.from))
+        || (precedesBlockId(text, to) && !idAfterBlock(text, node)) || isBlockId(text, node)
         || (i + 1 < slots.length && to >= slots[i + 1].from))) return null;
 
     const reordered = [...slots];
     const [moved] = reordered.splice(sourceIndex - first, 1);
     reordered.splice(destination - first, 0, moved);
     const parts = reordered.map(({ node, from, to }, index) => {
-        const mark = parent.name === 'OrderedList' ? node.firstChild : null;
-        const slotMark = mark ? slots[index].node.firstChild : null;
-        const marker = slotMark && text.slice(slotMark.from, slotMark.to);
-        const replaceMark = (value: string, offset: number) => mark && marker
-            ? value.slice(0, mark.from - offset) + marker + value.slice(mark.to - offset) : value;
-        return { node, raw: replaceMark(text.slice(node.from, node.to), node.from),
-            lineText: replaceMark(text.slice(from, to), from), leading: node.from - from };
+        const slotMark = parent.name === 'OrderedList' ? slots[index].node.firstChild : null;
+        const raw = slotMark ? renumberMovedItem(text, node, text.slice(slotMark.from, slotMark.to))
+            : text.slice(node.from, node.to);
+        return { node, raw, lineText: text.slice(from, node.from) + raw + text.slice(node.to, to), leading: node.from - from };
     });
-    const expected = siblings.map(node => ({ node, raw: text.slice(node.from, node.to) }));
-    expected.splice(first, parts.length, ...parts);
+    const expected: { node: SyntaxNode; raw: string }[] = [];
+    for (let i = 0; i < siblings.length; i++) {
+        const node = siblings[i];
+        const entry = parts[i - first] ?? { node, raw: text.slice(node.from, node.to) };
+        expected.push(entry);
+        const id = ids.get(entry.node.from);
+        if (id) expected.push({ node: id, raw: text.slice(id.from, id.to) });
+    }
     const from = slots[0].from, to = slots[slots.length - 1].to;
-    const syntax = tree(text);
 
     const render = (separate: boolean): Edit | null => {
         let insert = separate && from > 0 && !text.slice(0, from).endsWith('\n\n') ? '\n' : '';
@@ -668,7 +816,7 @@ export function moveBlockEdit(text: string, source: SyntaxNode, target: SyntaxNo
         }
         if (separate && to < text.length && !text.startsWith('\n\n', to)) insert += '\n';
         const result = parseReplacement(text, from, to, insert, syntax);
-        if (/^---\r?\n/.test(text) !== /^---\r?\n/.test(result.updated)) return null;
+        if (!preservesProtectedLines(text, syntax, result.updated, result.syntax)) return null;
         return blockMoveMatches(text, result.updated, parent, result.syntax.topNode, expected)
             ? { from, to, insert, anchor: cursor, head: cursor } : null;
     };

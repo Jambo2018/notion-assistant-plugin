@@ -2,6 +2,7 @@ import type { EditorView } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import type { BlockControls } from '../components/block-controls';
 import { blockDropTarget, blockInsertTarget, moveBlockEdit } from './markdown';
+import { blockWithIdEnd, isBlockId } from './obsidian-blocks';
 import type { DropSide, Edit } from './markdown';
 
 interface DragSource { node: SyntaxNode; text: string; valid: () => boolean }
@@ -55,7 +56,8 @@ export class BlockDrag {
         if (!source) return;
         event.preventDefault();
         const earlier = event.key === 'ArrowUp';
-        const sibling = earlier ? source.node.prevSibling : source.node.nextSibling;
+        let sibling = earlier ? source.node.prevSibling : source.node.nextSibling;
+        if (isBlockId(source.text, sibling)) sibling = earlier ? sibling.prevSibling : sibling.nextSibling;
         const edit = sibling && moveBlockEdit(source.text, source.node, sibling, earlier ? 'before' : 'after');
         if (edit) this.apply(edit);
     };
@@ -112,7 +114,7 @@ export class BlockDrag {
         if (!drag.source.valid()) { this.cancel(); return; }
         const bounds = this.bounds();
         this.positionPreview(drag);
-        this.positionHighlight(drag.source.node, bounds);
+        this.positionHighlight(drag.source, bounds);
         this.updateTarget(drag, bounds);
     }
 
@@ -136,10 +138,10 @@ export class BlockDrag {
         this.preview.style.transform = `translate(${Math.max(previewInset, Math.min(right, left))}px, ${Math.max(previewInset, Math.min(bottom, top))}px)`;
     }
 
-    private positionHighlight(node: SyntaxNode, bounds: DOMRect) {
+    private positionHighlight({ node, text }: DragSource, bounds: DOMRect) {
         const documentTop = this.view.documentTop;
         const start = this.view.lineBlockAt(node.from);
-        const end = this.view.lineBlockAt(Math.max(node.from, node.to - 1));
+        const end = this.view.lineBlockAt(Math.max(node.from, blockWithIdEnd(text, node) - 1));
         const startCoords = this.view.coordsAtPos(node.from, 1);
         const content = this.view.contentDOM.getBoundingClientRect();
         const top = Math.max(bounds.top, documentTop + start.top, (startCoords?.top ?? -Infinity) - 2);
@@ -183,7 +185,8 @@ export class BlockDrag {
         const start = this.view.lineBlockAt(target.from);
         const end = this.view.lineBlockAt(Math.max(target.from, target.to - 1));
         side ??= drag.y - top < (start.top + end.bottom) / 2 ? 'before' : 'after';
-        const y = top + (side === 'before' ? start.top : end.bottom);
+        const after = blockWithIdEnd(drag.source.text, target);
+        const y = top + (side === 'before' ? start.top : this.view.lineBlockAt(after - 1).bottom);
         if (y < bounds.top || y > bounds.bottom) return null;
         const cached = drag.plan;
         if (cached?.from !== target.from || cached.to !== target.to || cached.side !== side) {
@@ -238,6 +241,9 @@ export class BlockDrag {
 
     destroy() {
         this.cancel();
+        this.controls.grip.removeEventListener('pointerdown', this.start);
+        this.controls.grip.removeEventListener('lostpointercapture', this.cancelPointer);
+        this.controls.grip.removeEventListener('keydown', this.key);
         this.win.removeEventListener('blur', this.cancel);
         this.marker.remove();
         this.preview.remove();

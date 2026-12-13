@@ -18,6 +18,37 @@ const { searchCommands } = load('src/editor/search');
 const { HEADING_MENU, CMD_CONFIG } = load('src/constants');
 function apply(text, edit) { assert(edit, 'expected supported edit'); return text.slice(0, edit.from) + edit.insert + text.slice(edit.to); }
 
+test('numbered moves preserve code, children and lazy continuations across digit widths', () => {
+    for (const [source, expected] of [
+        ['9. a\n10. b\n\n        code\n11. c', '9. b\n\n       code\n10. a\n11. c'],
+        ['9. a\n   - x\n     - y\n10. b\n    - z\n11. c', '9. b\n   - z\n10. a\n    - x\n      - y\n11. c'],
+        ['- P\n\n  9. a\n     - x\n  10. b\n\n          code\n  11. c', '- P\n\n  9. b\n\n         code\n  10. a\n      - x\n  11. c'],
+        ['9. a\n lazy\n10. b\n11. c', '9. b\n10. a\n lazy\n11. c'],
+        ['9.\ta\n\t- x\n10.\tb\n\t- y\n11. c', '9.\tb\n\t- y\n10.\ta\n\t- x\n11. c'],
+    ]) {
+        const a = md.blockInsertTarget(source, source.indexOf('a')).retained;
+        const c = md.blockInsertTarget(source, source.indexOf('11. c')).retained;
+        assert.equal(apply(source, md.moveBlockEdit(source, a, c, 'before')), expected);
+    }
+});
+
+test('renumbering changes only structural indentation, keeping literal code tabs intact', () => {
+    const source = '9. a\n   ```\n   \tfoo\n   ```\n10. b\n\n\t\tcode\n11. c';
+    const list = md.tree(source).topNode.firstChild;
+    const result = apply(source, md.moveBlockEdit(source, list.firstChild.nextSibling, list.firstChild, 'before'));
+    assert.equal(result, '9. b\n\n       code\n10. a\n    ```\n    \tfoo\n    ```\n11. c');
+    const code = [];
+    md.tree(result).iterate({ enter(node) {
+        if (node.name === 'CodeText') code.push(result.slice(node.from, node.to));
+    } });
+    assert.deepEqual(code, ['code', '\tfoo']);
+
+    // A tab spanning the list boundary cannot reliably be split into padding and code.
+    const ambiguous = '9. a\n   ```\n\tfoo\n   ```\n10. b';
+    const parent = md.tree(ambiguous).topNode.firstChild;
+    assert.equal(md.moveBlockEdit(ambiguous, parent.firstChild, parent.lastChild, 'after'), null);
+});
+
 test('block insertion appends after the complete hovered block at its Markdown level', () => {
     for (const [source, line, command, expected] of [
         ['', '', 'insert-todo', '- [ ] '],
@@ -45,6 +76,68 @@ test('block insertion skips protected structures and preserves automatic numberi
     assert(target);
     assert.equal(insertBlockEdit(source, target, 'insert-todo'), null);
     assert.equal(apply(source, insertBlockEdit(source, target, 'insert-numberList')), '1. 第一项\n1. \n1. 仍应自动编号');
+});
+
+test('a blank between sibling items inserts in place, at the same level, without becoming draggable', () => {
+    for (const [before, after, marker] of [
+        ['- [ ] 甲\n- [ ] 乙', '- [ ] ', '- [ ] '],
+        ['- [ ] 甲\n- [ ] 乙', '\n- [ ] ', '- [ ] '],
+        ['- [ ] 甲\n- [ ] 乙\n', '- [ ] ', '- [ ] '],
+        ['- 父\n  - [x] 一\n    续文', '  - [ ] 二\n- 外', '  - [ ] '],
+        ['- 父\n  - 子', '- 下一项', '- [ ] '],
+        ['- 父\n\t* 甲', '\t* 乙', '\t* [ ] '],
+        [' - 甲', ' - 乙', ' - [ ] '],
+        ['+ 甲', '+ 乙\n\n^all', '+ [ ] '],
+    ]) {
+        const source = before + '\n\n' + after, pos = before.length + 1;
+        const target = md.blockInsertTarget(source, pos);
+        assert(target && !target.retained && !target.before, source);
+        const slash = before + '\n/复选框\n' + after;
+        const trigger = md.slashTrigger(slash, pos + 4, true);
+        assert(trigger);
+        for (const [text, edit] of [
+            [source, insertBlockEdit(source, target, 'insert-todo')],
+            [source, insertEdit(source, pos, pos, 'insert-todo')],
+            [slash, insertEdit(slash, trigger.from, trigger.to, 'insert-todo', trigger)],
+        ]) {
+            assert.equal(apply(text, edit), before + '\n' + marker + '\n' + after);
+            assert.equal(edit.head, pos + marker.length);
+        }
+    }
+});
+
+test('list gaps protect references, numbering, and the item following a display equation', () => {
+    for (const [source, allowed, expected] of [
+        ['1. 甲\n\n1. 乙', 'insert-numberList', '1. '],
+        ['1) 甲\n\n1) 乙', 'insert-numberList', '1) '],
+        ['* 甲\n\n* 乙\n\n^list', 'insert-todo', '* [ ] '],
+        ['- 甲\n\n\n- 乙\n\n^list', 'insert-todo', '- [ ] '],
+    ]) {
+        const pos = source.lastIndexOf('\n\n', source.indexOf('乙')) + 1;
+        const target = md.blockInsertTarget(source, pos);
+        assert(target && !target.retained);
+        assert.equal(insertBlockEdit(source, target, allowed).insert, expected);
+        assert.equal(insertBlockEdit(source, target, 'insert-heading2'), null);
+        const slash = source.slice(0, pos) + '/q' + source.slice(pos);
+        const trigger = md.slashTrigger(slash, pos + 2, false);
+        assert(trigger);
+        assert.equal(insertEdit(slash, pos, pos + 2, 'insert-quote', trigger), null);
+        assert.equal(insertEdit(slash, pos, pos + 2, allowed, trigger).insert, expected);
+    }
+    for (const [first, last] of [['- 甲', '- '], ['1. 甲', '2. 乙']]) {
+        const source = first + '\n\n\n' + last;
+        const target = md.blockInsertTarget(source, first.length + 2);
+        const edit = insertBlockEdit(source, target, 'insert-math');
+        assert.equal(apply(source, edit), first + '\n\n$$\n\n$$\n\n' + last);
+    }
+});
+
+test('a blank within a single item or a protected region cannot use sibling insertion', () => {
+    for (const source of ['- 父\n\n  - 子', '- 父\n\n  续文', '- 甲\n\n - 乙',
+        '---\n- 甲\n\n- 乙\n---', '%%\n- 甲\n\n- 乙\n%%', '$$\n- 甲\n\n- 乙\n$$',
+        '~~~\n- 甲\n\n- 乙\n~~~', '- 甲\n\n^list']) {
+        assert.equal(md.blockInsertTarget(source, source.indexOf('\n\n') + 1), null, source);
+    }
 });
 
 test('moves whole paragraphs, quotes and list items, keeping their existing Markdown and children', () => {
@@ -113,7 +206,7 @@ test('slash inserts independent blocks on the next line and keeps necessary para
         ['insert-todo-callout', '\n> [!todo]\n> '],
         ['insert-code', '\n```\n\n```'],
         ['insert-math', '\n$$\n\n$$'],
-        ['insert-table', '\n| Column 1 | Column 2 |\n| --- | --- |\n|  |  |'],
+        ['insert-table', '\n\n| Column 1 | Column 2 |\n| --- | --- |\n|  |  |\n'],
         ['bookmark', '\n```link-bookmark\ntitle:样例\n```\n', bookmarkTemplate('title:样例')],
         ['insert-bulletList', '\n\n- '],
         ['insert-numberList', '\n\n1. '],
@@ -124,6 +217,70 @@ test('slash inserts independent blocks on the next line and keeps necessary para
         assert.equal(apply(source, insertEdit(source, trigger.from, trigger.to, id, trigger, custom)), '正文' + expected, id);
     }
 });
+function insertionResults(text, pos, command) {
+    const target = md.blockInsertTarget(text, pos);
+    assert(target);
+    const typed = text.slice(0, pos) + '/q' + text.slice(pos);
+    const trigger = md.slashTrigger(typed, pos + 2, false);
+    assert(trigger);
+    return [
+        [text, insertBlockEdit(text, target, command)],
+        [typed, insertEdit(typed, pos + 2, pos + 2, command, trigger)],
+        [text, insertEdit(text, pos, pos, command)],
+    ];
+}
+
+test('tables have real reading-view boundaries in all three insertion paths', () => {
+    const table = '| Column 1 | Column 2 |\n| --- | --- |\n|  |  |';
+    for (const [before, after] of [
+        ['段落', '\n\n尾段'], ['- 首项\n- 第二项', '\n- 第三项'], ['- 末项', '\n\n尾段'],
+        ['# 标题', '\n下文'], ['段落\n', '\n尾段'], ['', '\n尾段'], ['', ''], ['正文', '\n'],
+    ]) {
+        for (const [source, edit] of insertionResults(before + after, before.length, 'insert-table')) {
+            const result = apply(source, edit);
+            assert.equal(result, (before ? before.trimEnd() + '\n\n' : '') + table + (after.trim() ? '\n\n' + after.trimStart() : '\n'));
+            assert.equal(md.tree(result).topNode.getChild('Table')?.to + 1, edit.head);
+            assert.equal(edit.head, edit.anchor);
+            assert.equal(md.lineRange(result, edit.head).text, '');
+        }
+    }
+    const mid = insertEdit('左右', 1, 1, 'insert-table');
+    assert.equal(apply('左右', mid), '左\n\n' + table + '\n\n右');
+    assert.equal(mid.head, '左\n\n'.length + table.length + 1);
+});
+
+test('quotes, callouts and equations stay outside the preceding list item', () => {
+    for (const [command, template, cursor] of [
+        ['insert-quote', '> ', 2], ['insert-note-callout', '> [!NOTE]\n> ', 12], ['insert-math', '$$\n\n$$', 3],
+    ]) {
+        for (const [before, after] of [['- 甲\n- 乙', '\n- 丙'], ['1. 甲\n2. 乙', '\n3. 丙'], ['- 乙', '\n\n尾段'], ['- 乙', '']]) {
+            for (const [source, edit] of insertionResults(before + after, before.length, command)) {
+                const result = apply(source, edit);
+                assert.equal(result, before + '\n\n' + template + (after ? '\n\n' + after.trimStart() : ''));
+                assert.equal(edit.head, before.length + 2 + cursor);
+                assert.equal(md.tree(result).topNode.firstChild.to, before.length);
+            }
+        }
+    }
+    const parent = '- 父\n  - 子\n  - 邻';
+    for (const [source, edit] of insertionResults(parent, parent.indexOf('子') + 1, 'insert-quote')) {
+        assert.equal(apply(source, edit), '- 父\n  - 子\n\n  > \n\n  - 邻');
+    }
+    for (const [, edit] of insertionResults('1. 甲\n1. 乙', 4, 'insert-table')) assert.equal(edit, null);
+});
+
+test('a first-line divider never opens YAML or disables the following command', () => {
+    for (const text of ['', '\n正文']) {
+        for (const [source, edit] of insertionResults(text, 0, 'insert-divide')) {
+            const result = apply(source, edit);
+            assert.equal(result, '***\n' + text);
+            assert.equal(edit.head, 4);
+            assert(md.blockInsertTarget(result, edit.head));
+            assert(md.slashTrigger(result.slice(0, edit.head) + '/' + result.slice(edit.head), edit.head + 1, false));
+        }
+    }
+});
+
 test('nested paragraphs keep their parent and a lazy continuation converts with its owning block', () => {
     const before = '1. 父\n\n   3.1. 子\n\n   ';
     const after = '\n2. 邻';
@@ -495,4 +652,86 @@ test('restored actions reject partial wrappers, mixed selections and protected s
         assert.equal(md.formatState(source, 1, source.length - 1, format), 'off');
         assert.equal(md.toggleFormat(source, 1, source.length - 1, format), null);
     }
+});
+
+test('properties, comments and equations cannot be split by keyboard moves or dragged out of their block', () => {
+    for (const doc of [
+        '---\ntitle: A\n---\n\nBody',
+        '---\ntags:\n  - Test\n---\nBody',
+        '---\n---\n\nBody',
+        '%%\nsecret\n\nmore\n%%\n\nBody',
+        '$$\na\n\nb\n$$\n\nBody',
+    ]) {
+        const body = md.blockInsertTarget(doc, doc.indexOf('Body')).retained;
+        assert.equal(md.moveBlockEdit(doc, body, body.prevSibling, 'before'), null, doc);
+        assert.equal(md.moveBlockEdit(doc, body.prevSibling, body, 'after'), null, doc);
+    }
+    for (const doc of ['正文\n%%\n\n秘密\n\n%%\n\n公开', '正文 %%\n\n秘密\n\n%%\n\n公开', '正文\n$$\n\n秘密\n\n$$\n\n公开']) {
+        assert.equal(md.blockInsertTarget(doc, 0), null);
+        assert.equal(md.blockInsertTarget(doc, doc.indexOf('秘密')), null);
+        const root = md.tree(doc).topNode;
+        assert.equal(md.moveBlockEdit(doc, root.firstChild, root.lastChild, 'after'), null);
+        assert.equal(md.moveBlockEdit(doc, root.lastChild, root.firstChild, 'after'), null);
+        assert.equal(md.convertBlock(doc, 0, 2, 'heading1'), null);
+    }
+    const crossing = '甲\n\n%%\n\n秘密\n\n%%\n\n乙';
+    const root = md.tree(crossing).topNode;
+    assert.equal(apply(crossing, md.moveBlockEdit(crossing, root.firstChild, root.lastChild, 'after')), '%%\n\n秘密\n\n%%\n\n乙\n\n甲');
+});
+
+test('closing properties, literal code and escaped symbols do not suppress commands on later lines', () => {
+    for (const start of ['---\n---', '---\r\n---\r', '---\na: "%%"\n---', '```md\n%%\n```', '~~~\n$$\n~~~',
+        '    %%', '`%%`', '\\%%', '%% text %%', '$$math$$']) {
+        const doc = start + '\n\nBody';
+        assert(md.blockInsertTarget(doc, doc.indexOf('Body'))?.retained, start);
+        assert(md.slashTrigger(doc + '/', doc.length + 1, false), start);
+        assert(md.toggleFormat(doc, doc.indexOf('Body'), doc.length, 'bold'), start);
+    }
+    for (const doc of ['---\na: b\n---suffix\nBody','%%\nBody','$$\nBody','```\nBody']) {
+        assert.equal(md.blockInsertTarget(doc, doc.indexOf('Body')), null);
+        assert.equal(md.slashTrigger(doc + '/', doc.length + 1, false), null);
+    }
+});
+
+test('the plus and slash menus preserve standalone block IDs, including the gap before them', () => {
+    for (const owner of ['> 引用', '> [!NOTE]\n> 内容', '- 甲\n- 乙', '1. 甲\n2. 乙', '正文']) {
+        const doc = owner + '\n\n^q-1\n\n其他';
+        const target = md.blockInsertTarget(doc, owner.length);
+        assert(target?.retained, owner);
+        assert.equal(target.from, doc.indexOf('^q-1') + 4);
+        assert.equal(md.blockInsertTarget(doc, owner.length + 1), null);
+        assert.equal(md.blockInsertTarget(doc, doc.indexOf('^q-1')), null);
+        const expected = owner + '\n\n^q-1\n\n> [!NOTE]\n> \n\n其他';
+        assert.equal(apply(doc, insertBlockEdit(doc, target, 'insert-note-callout')), expected);
+        const gap = owner + '\n/q\n^q-1\n\n其他', cursor = owner.length + 3;
+        const trigger = md.slashTrigger(gap, cursor, false);
+        if (trigger) assert.equal(insertEdit(gap, cursor, cursor, 'insert-heading1', trigger), null);
+        if (owner.startsWith('>')) continue;
+        const slash = owner + '/q\n\n^q-1\n\n其他';
+        const pos = owner.length + 2;
+        assert.equal(apply(slash, insertEdit(slash, pos, pos, 'insert-note-callout', md.slashTrigger(slash, pos, false))), expected);
+    }
+    const list = '- 甲\n- 乙\n\n^reference';
+    const first = md.blockInsertTarget(list, 0);
+    assert.equal(insertBlockEdit(list, first, 'insert-heading2'), null);
+    assert.equal(apply(list, insertBlockEdit(list, first, 'insert-todo')), '- 甲\n- [ ] \n- 乙\n\n^reference');
+    const last = md.blockInsertTarget(list, 4);
+    assert.equal(apply(list, md.moveBlockEdit(list, last.retained, first.retained, 'before')), '- 乙\n- 甲\n\n^reference');
+});
+
+test('moving a referenced block, or moving past one, keeps every ID with its owner', () => {
+    const a = '> quote\n\n^q-1', b = 'middle', c = '- item\n- two\n\n^list-id', d = 'last';
+    const doc = [a,b,c,d].join('\n\n');
+    const block = name => md.blockInsertTarget(doc, doc.indexOf(name)).retained;
+    for (const [from, to, side, expected] of [
+        [a,b,'after',[b,a,c,d]], [a,c,'after',[b,c,a,d]], [d,a,'after',[a,d,b,c]], [d,c,'before',[a,b,d,c]],
+    ]) {
+        const source = block(from), target = md.blockDropTarget(source, block(to));
+        const edit = md.moveBlockEdit(doc, source, target, side);
+        assert.equal(apply(doc, edit), expected.join('\n\n'));
+        assert.equal(edit.head, expected.join('\n\n').indexOf(from));
+    }
+    const quote = block(a);
+    assert.equal(md.moveBlockEdit(doc, quote.nextSibling, block(d), 'after'), null);
+    assert.equal(md.moveBlockEdit(doc, block(d), quote.nextSibling, 'before'), null);
 });

@@ -23,7 +23,9 @@ export function placePanel(menu: HTMLElement, rect: { top: number; bottom: numbe
     menu.style.left = `${left}px`;
     menu.style.top = `${Math.max(viewport.top + 8, Math.min(top, viewport.bottom - height - 8))}px`;
 }
-/** Focus remains in the editor. This class owns presentation only. */
+let menuId = 0;
+
+/** Slash queries live in the document. The plus menu owns its own search input. */
 export class CommandMenu {
     menu: HTMLDivElement;
     private selected = 0;
@@ -31,36 +33,77 @@ export class CommandMenu {
     private rows: HTMLButtonElement[] = [];
     private readonly hint: HTMLDivElement;
     private readonly list: HTMLDivElement;
+    private readonly filter: HTMLInputElement;
     private blockInsert = false;
     constructor(private props: {
         parent: HTMLElement;
         onMenu: (id: CommandId, action: SlashAction, blockInsert: boolean) => void;
+        dismissBlock: (restoreFocus: boolean) => void;
+        layout: () => void;
         entries: (query: string) => { results: MenuEntry[]; insertBelow: boolean };
     }) {
         this.menu = props.parent.createDiv({ cls: 'ta-panel ta-command' });
-        this.menu.setAttribute('role', 'listbox');
-        this.menu.setAttribute('aria-label', t('slashMenu'));
-        this.menu.addEventListener('mousedown', e => e.preventDefault());
+        const listId = `ta-commands-${++menuId}`;
+        this.filter = this.menu.createEl('input', { cls: 'ta-block-search', attr: {
+            type: 'search', placeholder: t('findCommand'), 'aria-label': t('findCommand'), autocomplete: 'off',
+            role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'true', 'aria-controls': listId,
+        } });
+        this.menu.addEventListener('mousedown', event => {
+            if (event.target !== this.filter) event.preventDefault();
+        });
+        this.filter.addEventListener('input', () => this.refreshBlocks());
+        this.filter.addEventListener('keydown', event => {
+            if (!this.blockInsert || event.isComposing || event.keyCode === 229) return;
+            if (event.key === 'Escape' || event.key === 'Tab') this.props.dismissBlock(true);
+            else if (!this.key(event.key)) return;
+            event.preventDefault();
+            event.stopPropagation();
+        });
+        this.filter.addEventListener('blur', () => {
+            if (this.blockInsert) this.props.dismissBlock(false);
+        });
         this.hint = this.menu.createDiv({ cls: 'ta-command-hint', attr: { 'aria-hidden': 'true' } });
-        this.list = this.menu.createDiv({ cls: 'ta-command-results', attr: { role: 'presentation' } });
+        this.list = this.menu.createDiv({ cls: 'ta-command-results', attr: { id: listId } });
         this.hide();
+    }
+    showBlocks() {
+        this.filter.value = '';
+        this.display();
+        this.search('', true);
+        this.filter.focus({ preventScroll: true });
+        this.props.layout();
+    }
+    refreshBlocks() {
+        if (!this.blockInsert) return;
+        this.search(this.filter.value, true);
+        this.props.layout();
     }
     search(query: string, blockInsert = false) {
         const { results, insertBelow } = this.props.entries(query);
         this.blockInsert = blockInsert;
         this.results = results;
         this.selected = Math.max(0, this.results.findIndex(entry => !entry.reason));
-        this.menu.setAttribute('aria-label', t(blockInsert ? 'insertBlock' : 'slashMenu'));
+        const label = t(blockInsert ? 'insertBlock' : 'slashMenu');
+        this.menu.setAttribute('role', blockInsert ? 'group' : 'listbox');
+        this.menu.setAttribute('aria-label', label);
+        this.list.setAttribute('role', blockInsert ? 'listbox' : 'presentation');
+        if (blockInsert) this.list.setAttribute('aria-label', label);
+        else this.list.removeAttribute('aria-label');
+        this.filter.hidden = !blockInsert;
+        this.filter.removeAttribute('aria-activedescendant');
         this.render(insertBelow, blockInsert);
         this.list.scrollTop = 0;
-        if (this.selected > 0) this.highlight();
+        if (this.selected > 0 || blockInsert) this.highlight();
     }
     private render(insertBelow: boolean, blockInsert: boolean) {
         this.list.empty();
         const showRowActions = this.results.some(entry => entry.action === 'convert' || (insertBelow && entry.atCursor));
         this.hint.hidden = !insertBelow || !this.results.length || showRowActions;
         if (!this.hint.hidden) this.hint.textContent = t('insertBelowAction');
-        if (!this.results.length) this.list.createDiv({ cls: 'ta-empty', text: t(blockInsert ? 'noBlockInsertions' : 'noMatches') });
+        if (!this.results.length) {
+            const message = blockInsert && !this.filter.value.trim() ? 'noBlockInsertions' : 'noMatches';
+            this.list.createDiv({ cls: 'ta-empty', text: t(message) });
+        }
         this.rows = this.results.map(({ id, action, name: command, iconName, atCursor, reason }, i) => {
             const title = t(atCursor ? 'insertAtCursor' : action === 'convert' ? 'convertTo' : insertBelow ? 'insertBelow' : 'insert', { command });
             const row = this.list.createEl('button', {
@@ -71,6 +114,7 @@ export class CommandMenu {
                     'aria-label': reason ? `${title}. ${reason}` : title,
                 },
             });
+            if (blockInsert) row.id = `${this.list.id}-${i}`;
             icon(row.createSpan({ cls: 'ta-icon' }), iconName);
             const text = row.createSpan({ cls: 'ta-command-text' });
             text.createSpan({ cls: 'ta-command-label', text: command });
@@ -80,7 +124,9 @@ export class CommandMenu {
             }
             if (reason) row.createSpan({ cls: 'ta-command-reason', text: reason });
             row.addEventListener('mousemove', () => { if (this.selected !== i) { this.selected = i; this.highlight(); } });
-            row.addEventListener('click', () => { if (!reason) this.props.onMenu(id, action, blockInsert); });
+            row.addEventListener('click', () => {
+                if (!reason && this.isVisible() && this.rows[i] === row) this.props.onMenu(id, action, blockInsert);
+            });
             return row;
         });
     }
@@ -89,6 +135,7 @@ export class CommandMenu {
         // Only scroll the result list, never the editor or the document.
         const row = this.rows[this.selected];
         if (row) {
+            if (this.blockInsert) this.filter.setAttribute('aria-activedescendant', row.id);
             const bottom = row.offsetTop + row.offsetHeight;
             if (row.offsetTop < this.list.scrollTop) this.list.scrollTop = row.offsetTop;
             else if (bottom > this.list.scrollTop + this.list.clientHeight) this.list.scrollTop = bottom - this.list.clientHeight;
@@ -107,7 +154,10 @@ export class CommandMenu {
         return false;
     }
     display() { this.menu.hidden = false; }
-    hide() { this.menu.hidden = true; }
+    hide() {
+        this.blockInsert = false;
+        this.menu.hidden = true;
+    }
     isVisible() { return !this.menu.hidden; }
     remove() { this.menu.remove(); }
 }

@@ -14,10 +14,12 @@ export default class TypingAsstPlugin extends Plugin {
     private editors = new Set<EditorController>();
     private pendingSettingsWrite = Promise.resolve();
     async loadSettings() {
-        const saved = await this.loadData() ?? {};
+        // Earlier 0.4.0 builds saved a drag-only preference. A combined choice takes precedence.
+        const { enableBlockDragging, ...saved } = await this.loadData() ?? {};
+        const enableBlockControls = saved.enableBlockControls === undefined ? enableBlockDragging : saved.enableBlockControls;
         const customCommands = normalizeCustomCommands(saved.customCommands);
         this.settings = Object.assign({ nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: Platform.isMobile },
-            saved, { customCommands }, normalizeCommandOrder(saved, customCommands));
+            saved, { customCommands, enableBlockControls: enableBlockControls === true }, normalizeCommandOrder(saved, customCommands));
     }
     saveSettings(): Promise<void> {
         this.refreshSettings();
