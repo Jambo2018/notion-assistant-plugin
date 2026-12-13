@@ -80,6 +80,8 @@ export const it: LocaleCatalog = {
         emptyLineHint: "💡 Digita / per vedere altri comandi…",
         selectionOptions: "Barra di formattazione",
         selectionOptionsDescription: "Mostra la barra di formattazione quando selezioni del testo.",
+        selectionToolbarOrder: "Ordine dei pulsanti della barra di formattazione",
+        resetToolbarOrder: "Ripristina l’ordine",
         commandsMenu: "Menu dei comandi",
         editorPreferences: "Preferenze dell’editor",
         visibleCommands: "Comandi visibili nel menu /: {visible} su {total}",

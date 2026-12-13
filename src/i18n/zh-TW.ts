@@ -80,6 +80,8 @@ export const zhTW: LocaleCatalog = {
         emptyLineHint: "💡 輸入 / 查看更多指令…",
         selectionOptions: "格式工具列",
         selectionOptionsDescription: "選取文字時顯示格式工具列。",
+        selectionToolbarOrder: "格式工具列順序",
+        resetToolbarOrder: "還原預設順序",
         commandsMenu: "指令選單",
         editorPreferences: "編輯偏好",
         visibleCommands: "初始 / 選單顯示 {visible} / {total} 項",

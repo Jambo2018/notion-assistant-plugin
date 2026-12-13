@@ -80,6 +80,8 @@ export const ko: LocaleCatalog = {
         emptyLineHint: "💡 더 많은 명령을 보려면 /를 입력하세요…",
         selectionOptions: "서식 도구 모음",
         selectionOptionsDescription: "텍스트를 선택하면 서식 도구 모음을 표시합니다.",
+        selectionToolbarOrder: "서식 도구 모음 버튼 순서",
+        resetToolbarOrder: "기본 순서로 복원",
         commandsMenu: "명령 메뉴",
         editorPreferences: "편집기 설정",
         visibleCommands: "/ 메뉴에 {total}개 중 {visible}개 표시",

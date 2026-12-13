@@ -80,6 +80,8 @@ export const fr: LocaleCatalog = {
         emptyLineHint: "💡 Saisissez / pour afficher plus de commandes…",
         selectionOptions: "Barre de mise en forme",
         selectionOptionsDescription: "Affiche la barre de mise en forme lorsque vous sélectionnez du texte.",
+        selectionToolbarOrder: "Ordre des boutons de la barre de mise en forme",
+        resetToolbarOrder: "Rétablir l’ordre par défaut",
         commandsMenu: "Menu des commandes",
         editorPreferences: "Préférences de l’éditeur",
         visibleCommands: "Commandes visibles dans le menu / : {visible} sur {total}",

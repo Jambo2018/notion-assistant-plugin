@@ -1,15 +1,17 @@
 import type TypingAsstPlugin from "main";
 import { App, PluginSettingTab, Setting, SettingPage, ToggleComponent } from "obsidian";
 import type { SettingDefinitionItem } from "obsidian";
-import Sortable from "sortablejs";
 import { CMD_CONFIG, HEADING_MENU } from "../constants";
 import { icon } from "../editor/icons";
 import { MIN_VISIBLE_COMMANDS, normalizeCommandOrder } from "../command-order";
+import { DEFAULT_TOOLBAR_ORDER, TOOLBAR_COLUMNS } from "../selection-order";
+import type { ToolbarAction } from "../selection-order";
 import { isCustomCommandId, newCustomCommandId } from "../custom-command";
 import type { CommandId, CustomCommand, CustomCommandId } from "../custom-command";
 import { activeLocale, commandLabel, commandSearchTerms, t } from "../i18n";
 import type { Messages } from "../i18n/catalog";
 import { CustomCommandModal, DeleteCustomCommandModal } from "./custom-command-modal";
+import { enableOrderDrag, moveToSlot } from "./order-drag";
 
 const repositoryUrl = 'https://github.com/Jambo2018/notion-assistant-plugin';
 
@@ -18,6 +20,7 @@ export interface ExamplePluginSettings {
     nonEmptyLineDisabled: boolean;
     showPlaceholder: boolean;
     disableSelectionMenu: boolean;
+    selectionToolbarOrder: readonly ToolbarAction[];
     cmdsSorting: CommandId[];
     disabledCmdsSorting: CommandId[];
     commandOrder: CommandId[];
@@ -28,41 +31,73 @@ function visibilitySummary(settings: ExamplePluginSettings) {
     return t('visibleCommands', { visible: settings.cmdsSorting.length, total: settings.commandOrder.length });
 }
 
-interface CommandPageNavigation {
-    back?: () => void;
-    showBackButton?: boolean;
+type Manager = 'commandsMenu' | 'selectionToolbarOrder';
+
+function addOrderLabel(row: HTMLElement, name: string, iconName: string) {
+    icon(row.createSpan({ cls: 'ta-command-setting-grip' }), 'grip-vertical', '⠿');
+    icon(row.createSpan({ cls: 'ta-command-setting-icon' }), iconName, name.slice(0, 1));
+    row.createSpan({ cls: 'ta-command-name', text: name });
+}
+
+function addMoveButtons(row: HTMLElement, name: string, save: () => void) {
+    const moves = row.createDiv({ cls: 'ta-command-moves' });
+    const moveButton = (direction: 'up' | 'down') => {
+        const upwards = direction === 'up';
+        const label = t(upwards ? 'moveUp' : 'moveDown', { command: name });
+        const button = moves.createEl('button', { attr: { type: 'button', 'aria-label': label } });
+        icon(button.createSpan(), 'arrow-' + direction, upwards ? '↑' : '↓');
+        button.onclick = () => {
+            const neighbor = upwards ? row.previousElementSibling : row.nextElementSibling;
+            if (!neighbor || button.disabled) return;
+            if (upwards) neighbor.before(row);
+            else neighbor.after(row);
+            save();
+            const opposite = upwards ? down : up;
+            (button.disabled ? opposite : button).focus();
+            row.scrollIntoView?.({ block: 'nearest' });
+        };
+        return button;
+    };
+    const up = moveButton('up');
+    const down = moveButton('down');
+    return (disabled = false) => {
+        up.disabled = disabled || !row.previousElementSibling;
+        down.disabled = disabled || !row.nextElementSibling;
+    };
 }
 
 export class ExampleSettingTab extends PluginSettingTab {
-    private sortable?: Sortable;
+    private stopSorting?: () => void;
 
     constructor(app: App, private plugin: TypingAsstPlugin) {
         super(app, plugin);
     }
 
     display(): void {
-        this.showPreferences(false);
+        this.showPreferences();
     }
 
     getSettingDefinitions(): SettingDefinitionItem[] {
         const Page = SettingPage;
         if (typeof Page !== 'function') return [];
-        const showCommands = (container: HTMLElement, navigation: CommandPageNavigation) => this.showCommands(container, navigation);
-        const hideCommands = () => this.hide();
+        const show = (name: Manager, container: HTMLElement, back?: () => void) => this.showManager(name, container, back);
+        const hide = () => this.hide();
+        const page = (name: Manager) => () => new class extends Page {
+            display() {
+                const back = this.titlebarEl.querySelector<HTMLElement>('.setting-page-back-button');
+                show(name, this.containerEl, back ? () => back.click() : undefined);
+            }
+            hide() { hide(); }
+        }();
         return [
             { type: 'group', heading: t('editorPreferences'), items: this.preferenceDefinitions() },
             {
                 type: 'page',
                 name: t('commandsMenu'),
                 displayValue: () => visibilitySummary(this.plugin.settings),
-                page: () => new class extends Page {
-                    display() {
-                        const back = this.titlebarEl.querySelector<HTMLElement>('.setting-page-back-button');
-                        showCommands(this.containerEl, { back: back ? () => back.click() : undefined });
-                    }
-                    hide() { hideCommands(); }
-                }(),
+                page: page('commandsMenu'),
             },
+            { type: 'page', name: t('selectionToolbarOrder'), page: page('selectionToolbarOrder') },
             {
                 type: 'group', heading: t('projectCommunity'), items: [{
                     name: '', searchable: false,
@@ -109,7 +144,7 @@ export class ExampleSettingTab extends PluginSettingTab {
         return container.createDiv({ cls: 'ta-settings' });
     }
 
-    private showPreferences(restoreFocus: boolean) {
+    private showPreferences(restoreFocus?: Manager) {
         const page = this.createPage();
         const header = page.createDiv({ cls: 'ta-settings-header' });
         this.heading(header, 'Typing Assistant', 2);
@@ -120,18 +155,22 @@ export class ExampleSettingTab extends PluginSettingTab {
             definition.render(new Setting(basic).setName(definition.name).setDesc(definition.desc));
         }
 
-        const manage = page.createEl('button', { cls: 'ta-settings-manage', attr: { type: 'button' } });
-        icon(manage.createSpan({ cls: 'ta-settings-menu-icon' }), 'list-ordered');
-        const label = manage.createSpan();
-        label.createEl('strong', { text: t('commandsMenu') });
-        label.createSpan({ cls: 'ta-settings-count', text: visibilitySummary(settings) });
-        icon(manage.createSpan({ cls: 'ta-settings-chevron' }), 'chevron-right', '›');
-        manage.onclick = () => this.showCommands(this.containerEl, { back: () => this.showPreferences(true), showBackButton: true });
+        const addManager = (name: Manager, iconName: string, description?: string) => {
+            const manage = page.createEl('button', { cls: 'ta-settings-manage', attr: { type: 'button' } });
+            icon(manage.createSpan({ cls: 'ta-settings-menu-icon' }), iconName);
+            const label = manage.createSpan();
+            label.createEl('strong', { text: t(name) });
+            if (description) label.createSpan({ cls: 'ta-settings-count', text: description });
+            icon(manage.createSpan({ cls: 'ta-settings-chevron' }), 'chevron-right', '›');
+            manage.onclick = () => this.showManager(name, this.containerEl, () => this.showPreferences(name));
+            if (restoreFocus === name) manage.focus();
+        };
+        addManager('commandsMenu', 'list-ordered', visibilitySummary(settings));
+        addManager('selectionToolbarOrder', 'layout-grid');
 
         const support = page.createEl('footer', { cls: 'ta-settings-support' });
         this.heading(support, t('projectCommunity'), 3);
         this.renderSupportLinks(support);
-        if (restoreFocus) manage.focus();
     }
 
     private renderSupportLinks(parent: HTMLElement) {
@@ -146,22 +185,41 @@ export class ExampleSettingTab extends PluginSettingTab {
         icon(star.createSpan(), 'external-link', '↗');
     }
 
-    private showCommands(container: HTMLElement, navigation: CommandPageNavigation, focus?: CustomCommandId | 'add') {
+    private showManager(name: Manager, container: HTMLElement, goBack?: () => void, focus?: CustomCommandId | 'add') {
         const page = this.createPage(container);
-        const { back: goBack, showBackButton } = navigation;
+        const showBackButton = container === this.containerEl;
         if (showBackButton && goBack) {
             const back = page.createEl('button', { cls: 'ta-settings-back', attr: { type: 'button' } });
             icon(back.createSpan(), 'chevron-left', '‹');
             back.createSpan({ text: t('backToSettings') });
             back.onclick = goBack;
         }
-        const header = page.createDiv({ cls: 'ta-settings-header' });
-        const title = showBackButton ? this.heading(header, t('commandsMenu'), 2) : undefined;
+        const header = showBackButton ? page.createDiv({ cls: 'ta-settings-header' }) : undefined;
+        const title = header && this.heading(header, t(name), 2);
         if (title) title.tabIndex = -1;
+        let filter: { search: HTMLInputElement; update: () => void } | undefined;
+        page.addEventListener('keydown', event => {
+            if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+            if (!filter?.search.value && !goBack) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (filter?.search.value) {
+                filter.search.value = '';
+                filter.update();
+                filter.search.focus();
+            } else {
+                goBack?.();
+            }
+        });
+        if (name === 'selectionToolbarOrder') {
+            const grid = this.renderToolbarOrder(page);
+            (title ?? grid).focus();
+            return;
+        }
         const reopen = (target: CustomCommandId | 'add') => {
-            if (page.isConnected && container.contains(page)) this.showCommands(container, navigation, target);
+            if (page.isConnected && container.contains(page)) this.showManager(name, container, goBack, target);
         };
-        const count = header.createSpan({ cls: 'ta-settings-count', attr: { 'aria-live': 'polite' } });
+        const count = (header ?? page).createSpan({ cls: 'ta-settings-count', attr: { 'aria-live': 'polite' } });
         const controls = page.createDiv({ cls: 'ta-command-controls' });
         const search = controls.createEl('input', {
             cls: 'ta-settings-search',
@@ -178,17 +236,16 @@ export class ExampleSettingTab extends PluginSettingTab {
         const locale = activeLocale();
         const custom = new Map(settings.customCommands.map(command => [command.id, command]));
         const rows = new Map<CommandId, {
-            row: HTMLElement; terms: string[]; toggle: ToggleComponent; up: HTMLButtonElement; down: HTMLButtonElement; edit?: HTMLButtonElement;
+            row: HTMLElement; terms: string[]; toggle: ToggleComponent; updateMoves: (disabled: boolean) => void; edit?: HTMLButtonElement;
         }>();
 
         const update = () => {
             const query = search.value.trim().normalize('NFC').toLocaleLowerCase();
             let matches = 0;
-            for (const [cmd, { row, terms, toggle, up, down }] of rows) {
+            for (const [cmd, { row, terms, toggle, updateMoves }] of rows) {
                 row.hidden = !terms.some(term => term.includes(query));
                 if (!row.hidden) matches++;
-                up.disabled = !!query || row === list.firstElementChild;
-                down.disabled = !!query || row === list.lastElementChild;
+                updateMoves(!!query);
                 const disabled = visible.size <= MIN_VISIBLE_COMMANDS && visible.has(cmd);
                 if (typeof toggle.setDisabled === 'function') toggle.setDisabled(disabled);
                 else {
@@ -198,7 +255,6 @@ export class ExampleSettingTab extends PluginSettingTab {
                 }
                 row.classList.toggle('is-hidden-command', !visible.has(cmd));
             }
-            this.sortable?.option('disabled', !!query);
             list.classList.toggle('is-filtered', !!query);
             list.hidden = matches === 0;
             empty.hidden = matches > 0;
@@ -218,10 +274,8 @@ export class ExampleSettingTab extends PluginSettingTab {
             const command = isCustomCommandId(cmd) ? custom.get(cmd) : undefined;
             if (!builtIn && !command) continue;
             const name = builtIn ? commandLabel(builtIn, locale) : command!.name;
-            const row = list.createDiv({ cls: 'ta-command-setting', attr: { 'data-cmd': cmd, role: 'listitem' } });
-            icon(row.createSpan({ cls: 'ta-command-setting-grip' }), 'grip-vertical', '⠿');
-            icon(row.createSpan({ cls: 'ta-command-setting-icon' }), builtIn ? CMD_CONFIG[builtIn].icon : 'file-text');
-            row.createSpan({ cls: 'ta-command-name', text: name });
+            const row = list.createDiv({ cls: 'ta-command-setting', attr: { role: 'listitem', 'data-cmd': cmd } });
+            addOrderLabel(row, name, builtIn ? CMD_CONFIG[builtIn].icon : 'file-text');
             let edit: HTMLButtonElement | undefined;
             if (command) {
                 const actions = row.createDiv({ cls: 'ta-custom-command-row-actions' });
@@ -238,26 +292,7 @@ export class ExampleSettingTab extends PluginSettingTab {
                 icon(remove.createSpan(), 'trash-2', '×');
                 remove.onclick = () => new DeleteCustomCommandModal(this.app, name, () => this.saveCustomCommand(command.id), () => reopen('add')).open();
             }
-            const moves = row.createDiv({ cls: 'ta-command-moves' });
-            const moveButton = (direction: 'up' | 'down') => {
-                const upwards = direction === 'up';
-                const label = t(upwards ? 'moveUp' : 'moveDown', { command: name });
-                const button = moves.createEl('button', { attr: { type: 'button', 'aria-label': label } });
-                icon(button.createSpan(), 'arrow-' + direction, upwards ? '↑' : '↓');
-                button.onclick = () => {
-                    const neighbor = upwards ? row.previousElementSibling : row.nextElementSibling;
-                    if (!neighbor || button.disabled) return;
-                    list.insertBefore(row, upwards ? neighbor : neighbor.nextElementSibling);
-                    save();
-                    const controls = rows.get(cmd)!;
-                    const opposite = upwards ? controls.down : controls.up;
-                    (button.disabled ? opposite : button).focus();
-                    row.scrollIntoView?.({ block: 'nearest' });
-                };
-                return button;
-            };
-            const up = moveButton('up');
-            const down = moveButton('down');
+            const updateMoves = addMoveButtons(row, name, save);
             const toggle = new ToggleComponent(row);
             toggle.setValue(visible.has(cmd)).onChange(value => {
                 if (!value && visible.has(cmd) && visible.size <= MIN_VISIBLE_COMMANDS) {
@@ -270,27 +305,61 @@ export class ExampleSettingTab extends PluginSettingTab {
             });
             toggle.toggleEl.setAttribute('aria-label', name + ' · ' + t('showInInitialMenu'));
             const terms = builtIn ? commandSearchTerms(builtIn, locale) : [name];
-            rows.set(cmd, { row, up, down, toggle, edit, terms: terms.map(term => term.normalize('NFC').toLocaleLowerCase()) });
+            rows.set(cmd, { row, updateMoves, toggle, edit, terms: terms.map(term => term.normalize('NFC').toLocaleLowerCase()) });
         }
 
-        this.sortable = new Sortable(list, { handle: '.ta-command-setting-grip', onEnd: save });
+        this.stopSorting = enableOrderDrag(list, save);
         search.oninput = () => { update(); list.scrollTop = 0; };
-        page.addEventListener('keydown', event => {
-            if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
-            if (!search.value && !goBack) return;
-            event.preventDefault();
-            event.stopPropagation();
-            if (search.value) {
-                search.value = '';
-                update();
-                search.focus();
-            } else {
-                goBack?.();
-            }
-        });
+        filter = { search, update };
         update();
         const target = focus === 'add' ? add : focus && rows.get(focus)?.edit;
         (target || title || search).focus();
+    }
+
+    private renderToolbarOrder(page: HTMLElement) {
+        const { settings } = this.plugin;
+        const grid = page.createDiv({ cls: 'ta-toolbar-grid', attr: {
+            role: 'group', 'aria-label': t('selectionToolbarOrder'), tabindex: '-1',
+        } });
+        const reset = page.createEl('button', { cls: 'ta-toolbar-reset', text: t('resetToolbarOrder'), attr: { type: 'button' } });
+        const buttons = new Map<ToolbarAction, HTMLButtonElement>();
+        const updateReset = () => {
+            reset.disabled = settings.selectionToolbarOrder.every((id, index) => id === DEFAULT_TOOLBAR_ORDER[index]);
+        };
+        const save = () => {
+            settings.selectionToolbarOrder = Array.from(grid.children, el => (el as HTMLElement).dataset.action as ToolbarAction);
+            updateReset();
+            this.persist();
+        };
+        const steps: Record<string, number> = {
+            ArrowLeft: -1, ArrowRight: 1, ArrowUp: -TOOLBAR_COLUMNS, ArrowDown: TOOLBAR_COLUMNS,
+        };
+        for (const id of settings.selectionToolbarOrder) {
+            const button = grid.createEl('button', { cls: 'ta-toolbar-item', attr: {
+                type: 'button', 'data-action': id, 'aria-keyshortcuts': Object.keys(steps).join(' '),
+            } });
+            addOrderLabel(button, t(id), id);
+            buttons.set(id, button);
+            button.onkeydown = event => {
+                const step = steps[event.key];
+                if (!step || grid.classList.contains('is-reordering')) return;
+                event.preventDefault();
+                event.stopPropagation();
+                const target = grid.children[settings.selectionToolbarOrder.indexOf(id) + step];
+                if (!target) return;
+                moveToSlot(button, target);
+                button.focus();
+                save();
+            };
+        }
+        reset.onclick = () => {
+            for (const id of DEFAULT_TOOLBAR_ORDER) grid.append(buttons.get(id)!);
+            save();
+            grid.focus();
+        };
+        this.stopSorting = enableOrderDrag(grid, save, 'grid');
+        updateReset();
+        return grid;
     }
 
     private openCustomCommand(page: HTMLElement, reopen: (target: CustomCommandId) => void, command?: CustomCommand) {
@@ -327,7 +396,7 @@ export class ExampleSettingTab extends PluginSettingTab {
     }
 
     hide() {
-        this.sortable?.destroy();
-        this.sortable = undefined;
+        this.stopSorting?.();
+        this.stopSorting = undefined;
     }
 }

@@ -80,6 +80,8 @@ export const de: LocaleCatalog = {
         emptyLineHint: "💡 Tippe / für weitere Befehle …",
         selectionOptions: "Formatierungsleiste",
         selectionOptionsDescription: "Zeigt die Formatierungsleiste an, wenn du Text auswählst.",
+        selectionToolbarOrder: "Reihenfolge in der Formatierungsleiste",
+        resetToolbarOrder: "Reihenfolge zurücksetzen",
         commandsMenu: "Befehlsmenü",
         editorPreferences: "Editoreinstellungen",
         visibleCommands: "Im /-Menü sichtbar: {visible} von {total}",

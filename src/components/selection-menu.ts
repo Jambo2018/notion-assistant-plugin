@@ -1,12 +1,13 @@
-import { blockTypes, BlockType, Format, FormatState } from '../editor/markdown';
+import { blockTypes, BlockType, FormatState } from '../editor/markdown';
 import { icon } from '../editor/icons';
 import { blockLabel, t } from '../i18n';
+import { TOOLBAR_COLUMNS } from '../selection-order';
+import type { ToolbarAction } from '../selection-order';
 import { placePanel } from './command-menu';
 
 export interface SelectionModel {
     blockType: BlockType; reason?: string; targets: readonly BlockType[];
-    formats: Record<Format, { state: FormatState; enabled: boolean }>;
-    link: { state: FormatState; enabled: boolean };
+    actions: { id: ToolbarAction; state: FormatState; enabled: boolean }[];
 }
 const SUBMENU_CLOSE_DELAY_MS = 450;
 let menuId = 0;
@@ -31,7 +32,7 @@ export class SelectionBtns {
     private typeButton?: HTMLButtonElement;
     private readonly hostWindow: Window;
     private submenuCloseTimer?: number;
-    constructor(parent: HTMLElement, private action: (action: Format | 'link' | BlockType, block: boolean) => void, private close: () => void, private layout: () => void, onBlur: () => void) {
+    constructor(parent: HTMLElement, private action: (action: ToolbarAction | BlockType, block: boolean) => void, private close: () => void, private layout: () => void, onBlur: () => void) {
         this.hostWindow = parent.ownerDocument.defaultView ?? window;
         this.menu = parent.createDiv({ cls: 'ta-panel ta-selection', attr: { role: 'toolbar', 'aria-label': t('selectionToolbar') } });
         this.submenu = parent.createDiv({ cls: 'ta-panel ta-block-options', attr: { id: `ta-block-menu-${++menuId}`, role: 'menu', 'aria-label': t('convertBlockType') } });
@@ -106,22 +107,17 @@ export class SelectionBtns {
             button.addEventListener('click', () => { this.dismissSubmenu(); this.action(type, true); });
         }
         const formats = this.menu.createDiv({ cls: 'ta-formats' });
-        const rows: { id: Format | 'link'; icon: string }[][] = [
-            [{ id: 'highlight', icon: 'highlighter' }, { id: 'bold', icon: 'bold' }, { id: 'italic', icon: 'italic' }, { id: 'underline', icon: 'underline' }],
-            [{ id: 'link', icon: 'link' }, { id: 'strike', icon: 'strikethrough' }, { id: 'code', icon: 'code' }, { id: 'math', icon: 'math' }],
-        ];
-        for (const actions of rows) {
+        for (let i = 0; i < model.actions.length; i += TOOLBAR_COLUMNS) {
             const row = formats.createDiv({ cls: 'ta-format-row' });
-            for (const a of actions) {
-                const label = t(a.id);
-                const value = a.id === 'link' ? model.link : model.formats[a.id];
+            for (const { id, state, enabled } of model.actions.slice(i, i + TOOLBAR_COLUMNS)) {
+                const label = t(id);
                 // Obsidian uses aria-label for hover tips. A title would add a second one.
-                const tooltip = !value.enabled ? t('disabledFormat', { format: label })
-                    : value.state === 'mixed' ? t('mixedFormat', { format: label }) : label;
-                const button = row.createEl('button', { cls: 'ta-format-button', attr: { type: 'button', 'aria-label': tooltip, 'aria-pressed': value.state === 'mixed' ? 'mixed' : String(value.state === 'on') } });
-                button.disabled = !value.enabled;
-                icon(button.createSpan({ cls: 'ta-icon' }), a.icon, label.slice(0, 1));
-                button.addEventListener('click', () => this.action(a.id, false));
+                const tooltip = !enabled ? t('disabledFormat', { format: label })
+                    : state === 'mixed' ? t('mixedFormat', { format: label }) : label;
+                const button = row.createEl('button', { cls: 'ta-format-button', attr: { type: 'button', 'aria-label': tooltip, 'aria-pressed': state === 'mixed' ? 'mixed' : String(state === 'on') } });
+                button.disabled = !enabled;
+                icon(button.createSpan({ cls: 'ta-icon' }), id, label.slice(0, 1));
+                button.addEventListener('click', () => this.action(id, false));
             }
         }
         this.menu.hidden = false;

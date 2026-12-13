@@ -80,6 +80,8 @@ export const ru: LocaleCatalog = {
         emptyLineHint: "💡 Введите /, чтобы показать команды…",
         selectionOptions: "Панель форматирования",
         selectionOptionsDescription: "Показывает панель форматирования при выделении текста.",
+        selectionToolbarOrder: "Порядок кнопок на панели форматирования",
+        resetToolbarOrder: "Восстановить исходный порядок",
         commandsMenu: "Меню команд",
         editorPreferences: "Настройки редактора",
         visibleCommands: "В меню / показано {visible} из {total}",

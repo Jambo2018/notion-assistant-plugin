@@ -1,5 +1,6 @@
 import { Editor, Plugin, Platform } from 'obsidian';
 import { normalizeCommandOrder } from './src/command-order';
+import { normalizeToolbarOrder } from './src/selection-order';
 import { normalizeCustomCommands } from './src/custom-command';
 import { CODE_LAN } from './src/constants';
 import { ExamplePluginSettings, ExampleSettingTab } from './src/components/plugin-setting';
@@ -16,8 +17,9 @@ export default class TypingAsstPlugin extends Plugin {
     async loadSettings() {
         const saved = await this.loadData() ?? {};
         const customCommands = normalizeCustomCommands(saved.customCommands);
+        const selectionToolbarOrder = normalizeToolbarOrder(saved.selectionToolbarOrder);
         this.settings = Object.assign({ nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: Platform.isMobile },
-            saved, { customCommands }, normalizeCommandOrder(saved, customCommands));
+            saved, { customCommands, selectionToolbarOrder }, normalizeCommandOrder(saved, customCommands));
     }
     saveSettings(): Promise<void> {
         this.refreshSettings();

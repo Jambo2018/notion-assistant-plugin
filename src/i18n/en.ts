@@ -77,6 +77,8 @@ export const en = {
     emptyLineHint: '💡 Type / for more commands…',
     selectionOptions: 'Selection Options',
     selectionOptionsDescription: 'Show the formatting toolbar when you select text.',
+    selectionToolbarOrder: 'Selection toolbar order',
+    resetToolbarOrder: 'Reset order',
     commandsMenu: 'Commands Menu',
     editorPreferences: "Editor preferences",
     visibleCommands: "{visible} of {total} shown in the / menu",

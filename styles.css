@@ -326,6 +326,55 @@
     overflow-y: auto;
     border-block: 1px solid var(--ta-line);
 }
+.ta-toolbar-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-rows: 1fr;
+    gap: 1px;
+    overflow: hidden;
+    background: var(--ta-line);
+    border: 1px solid var(--ta-line);
+    border-radius: var(--ta-radius);
+}
+button.ta-toolbar-item {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    align-content: center;
+    row-gap: 6px;
+    min-width: 0;
+    height: auto;
+    min-height: 68px;
+    padding: 12px 4px;
+    color: var(--text-normal);
+    background: var(--ta-surface);
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    font-size: var(--font-ui-small);
+    line-height: 1.35;
+    white-space: normal;
+    text-align: center;
+    touch-action: none;
+}
+.ta-settings .ta-toolbar-item:not(:disabled) { cursor: grab; }
+.ta-toolbar-item .ta-command-setting-grip {
+    width: 16px;
+    margin-inline-start: 12%;
+    color: var(--text-faint);
+}
+.ta-toolbar-item .ta-command-setting-icon { color: var(--text-normal); }
+.ta-toolbar-item .ta-command-setting-icon svg { width: 18px; height: 18px; }
+.ta-toolbar-item .ta-command-name { grid-column: 1 / -1; }
+.ta-toolbar-item:hover { background: var(--ta-inset); }
+.ta-toolbar-item:hover .ta-command-setting-grip { color: var(--text-muted); }
+.ta-settings .ta-toolbar-reset {
+    justify-self: end;
+    max-width: 100%;
+    white-space: normal;
+    height: auto;
+    min-height: 28px;
+}
 .ta-command-setting {
     display: flex;
     align-items: center;
@@ -342,13 +391,37 @@
     }
 }
 .ta-command-setting:hover, .ta-command-setting:focus-within { background: var(--background-modifier-hover); }
+:is(.ta-command-settings-list, .ta-toolbar-grid).is-reordering {
+    cursor: grabbing;
+    user-select: none;
+    overflow-anchor: none;
+}
+:is(.ta-command-settings-list, .ta-toolbar-grid).is-reordering > * { pointer-events: none; }
+:is(.ta-command-setting, .ta-toolbar-item).ta-order-placeholder {
+    background: var(--ta-inset);
+    border-radius: var(--ta-control-radius);
+    outline: 1px dashed var(--interactive-accent);
+    outline-offset: -2px;
+}
+.ta-order-placeholder > * { visibility: hidden; }
+.ta-order-floating, button.ta-order-floating {
+    position: fixed;
+    z-index: var(--layer-dragged-item, 10000);
+    box-sizing: border-box;
+    pointer-events: none;
+    color: var(--text-normal);
+    background: var(--ta-surface);
+    border-radius: var(--ta-control-radius);
+    box-shadow: 0 0 0 1px var(--interactive-accent), var(--ta-shadow);
+}
+.ta-order-floating .ta-command-setting-grip { color: var(--text-accent); }
 .ta-command-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .ta-command-setting.is-hidden-command .ta-command-name { color: var(--text-muted); }
 .ta-command-setting-grip { align-self: stretch; width: 22px; cursor: grab; touch-action: none; }
 .ta-command-setting-grip:active { cursor: grabbing; }
 .ta-settings .is-filtered .ta-command-setting-grip { visibility: hidden; }
 .ta-settings .is-filtered .ta-command-moves { display: none; }
-.ta-settings svg { width: 16px; height: 16px; }
+.ta-settings svg, .ta-order-floating svg { width: 16px; height: 16px; }
 .ta-command-moves, .ta-custom-command-row-actions { display: flex; gap: 2px; }
 .ta-custom-command-row-actions { flex: none; }
 .ta-command-moves button, .ta-custom-command-row-actions button {
@@ -366,7 +439,8 @@
 }
 @media (pointer: coarse) {
     .ta-command-setting { min-height: 46px; gap: 4px; }
-    .ta-command-moves button, .ta-settings .ta-settings-back, .ta-custom-command-row-actions button { min-height: 44px; }
+    .ta-command-moves button, .ta-settings .ta-settings-back, .ta-custom-command-row-actions button,
+    .ta-settings .ta-toolbar-reset { min-height: 44px; }
     .ta-command-moves button { width: 40px; }
     .ta-command-setting-grip { width: 32px; }
     .ta-settings-support-links a { min-height: 44px; }

@@ -8,6 +8,7 @@ import type { MenuEntry } from '../components/command-menu';
 import { SelectionBtns, SelectionModel } from '../components/selection-menu';
 import { InsertLinkModal } from '../components/link-input-modal';
 import type { ExamplePluginSettings, CMD_TYPE } from '../components/plugin-setting';
+import type { ToolbarAction } from '../selection-order';
 import { isCustomCommandId } from '../custom-command';
 import { CMD_CONFIG } from '../constants';
 import { activeLocale, commandLabel, t } from '../i18n';
@@ -33,6 +34,7 @@ export class EditorController {
     private destroyed = false;
     private triggerPath?: string;
     private selectionDismissed = false;
+    private toolbarOrder?: readonly ToolbarAction[];
     private frame = 0;
     private modal?: InsertLinkModal;
     private pointerDown: (event: PointerEvent) => void;
@@ -112,14 +114,16 @@ export class EditorController {
             this.commands.hide();
             const toolbarFocused = this.selection.contains(this.view.dom.ownerDocument.activeElement);
             if (range.empty || this.settings().disableSelectionMenu || this.selectionDismissed || this.modal || !(this.view.hasFocus || toolbarFocused)) this.selection.hide();
-            else if (update.docChanged || selectionChanged || !this.selection.isVisible()) this.selection.display(this.selectionModel());
+            else if (update.docChanged || selectionChanged || !this.selection.isVisible()) this.showSelection();
         }
         this.measure();
     }
     refresh() {
         this.refreshEmptyLineHint();
         if (this.trigger) this.commands.search(this.trigger.query);
-        if (this.settings().disableSelectionMenu) this.selection.hide();
+        const { disableSelectionMenu, selectionToolbarOrder } = this.settings();
+        if (disableSelectionMenu) this.selection.hide();
+        else if (this.selection.isVisible() && selectionToolbarOrder !== this.toolbarOrder) this.showSelection();
     }
     private refreshEmptyLineHint() {
         const { scrollDOM } = this.view;
@@ -185,21 +189,25 @@ export class EditorController {
         if (isBookmark) { this.bookmark(trigger); return; }
         this.close(); this.apply(edit);
     }
-    private selectionModel(): SelectionModel {
+    private showSelection() {
         const { from, to } = this.view.state.selection.main, text = this.text();
         const conversion = blockConversionOptions(text, from, to);
-        const formats = {} as SelectionModel['formats'];
-        for (const f of ['bold', 'italic', 'strike', 'code', 'highlight', 'underline', 'math'] as Format[]) formats[f] = { state: formatState(text, from, to, f), enabled: !!toggleFormat(text, from, to, f) };
-        const link = selectionLink(text, from, to);
-        return { blockType: conversion.type,
-            reason: conversion.reason && t(conversion.reason), targets: conversion.targets, formats,
-            link: { state: link?.url !== undefined ? 'on' : 'off', enabled: !!link } };
+        this.toolbarOrder = this.settings().selectionToolbarOrder;
+        const actions: SelectionModel['actions'] = this.toolbarOrder.map(id => {
+            if (id === 'link') {
+                const link = selectionLink(text, from, to);
+                return { id, state: link?.url !== undefined ? 'on' : 'off', enabled: !!link };
+            }
+            return { id, state: formatState(text, from, to, id), enabled: !!toggleFormat(text, from, to, id) };
+        });
+        this.selection.display({ blockType: conversion.type, reason: conversion.reason && t(conversion.reason),
+            targets: conversion.targets, actions });
     }
     private snapshot() {
         const state = this.view.state, path = this.info()?.file?.path, range = state.selection.main;
         return () => !this.destroyed && !this.view.state.readOnly && this.info()?.file?.path === path && this.view.state.doc.eq(state.doc) && this.view.state.selection.eq(state.selection) && this.view.state.selection.ranges.length === 1 && range.from <= this.view.state.doc.length;
     }
-    private selectionAction(action: Format | 'link' | BlockType, block: boolean) {
+    private selectionAction(action: ToolbarAction | BlockType, block: boolean) {
         const { from, to } = this.view.state.selection.main, text = this.text();
         if (this.view.state.readOnly || this.view.state.selection.ranges.length !== 1) return;
         if (action === 'link' && !block) { this.link(); return; }

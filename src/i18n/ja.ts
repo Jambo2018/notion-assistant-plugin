@@ -80,6 +80,8 @@ export const ja: LocaleCatalog = {
         emptyLineHint: "💡 / を入力してコマンドを表示…",
         selectionOptions: "書式設定ツールバー",
         selectionOptionsDescription: "テキストを選択すると書式設定ツールバーを表示します。",
+        selectionToolbarOrder: "書式設定ツールバーのボタン順",
+        resetToolbarOrder: "既定の順序に戻す",
         commandsMenu: "コマンドメニュー",
         editorPreferences: "エディター設定",
         visibleCommands: "/ メニューに {total} 件中 {visible} 件を表示",

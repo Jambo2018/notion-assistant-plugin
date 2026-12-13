@@ -2,7 +2,7 @@ import { setIcon } from 'obsidian';
 // Obsidian supplies Lucide. A text fallback also works on older supported hosts.
 const icons: Record<string, string> = {
     text: 'type', todo: 'list-checks', todoList: 'list-checks', bulletList: 'list', numberList: 'list-ordered', linkBookMark: 'bookmark',
-    strikethrough: 'strikethrough', italic: 'italic', italics: 'italic', underline: 'underline', math: 'sigma',
+    highlight: 'highlighter', strike: 'strikethrough', italic: 'italic', italics: 'italic', underline: 'underline', math: 'sigma',
     divide: 'minus', code: 'code', table: 'table', embed: 'file-input', tag: 'tag', quote: 'quote',
 };
 export function icon(el: HTMLElement, name: string, label = '•') {

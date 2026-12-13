@@ -13,7 +13,6 @@ global.cancelAnimationFrame = dom.window.cancelAnimationFrame.bind(dom.window);
 dom.window.Range.prototype.getClientRects = () => [];
 dom.window.Range.prototype.getBoundingClientRect = () => new dom.window.DOMRect();
 const { EditorView, ViewPlugin, keymap } = require('@codemirror/view');
-const Sortable = require('sortablejs');
 function element(tag, options = {}) {
     const el = document.createElement(tag);
     if (options.cls) el.className = options.cls;
@@ -107,14 +106,59 @@ function load(file) {
 }
 const { createEditorExtension } = load('src/editor/controller');
 const { normalizeCommandOrder } = load('src/command-order');
+const { DEFAULT_TOOLBAR_ORDER } = load('src/selection-order');
 const { ExampleSettingTab } = load('src/components/plugin-setting');
 const { validLink } = load('src/components/link-input-modal');
 const { generateBookMark: renderBookMark } = load('src/util/link-bookmark');
 const generateBookMark = (source, doc) => renderBookMark(source, doc.createElement('div'));
 const controllers = [];
+function defaultSettings() {
+    return {
+        nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false,
+        selectionToolbarOrder: [...DEFAULT_TOOLBAR_ORDER], customCommands: [], ...normalizeCommandOrder({}),
+    };
+}
+// JSDOM has neither pointer capture nor layout. Cells follow the live DOM order.
+function listDrag(list, columns = 1) {
+    const win = list.ownerDocument.defaultView;
+    const width = 320 / columns, height = columns === 1 ? 40 : 64;
+    let captured;
+    list.setPointerCapture = id => { captured = id; };
+    list.hasPointerCapture = id => captured === id;
+    list.releasePointerCapture = id => { assert.equal(captured, id); captured = undefined; };
+    list.getBoundingClientRect = () => new win.DOMRect(0, 0, 320, columns === 1 ? 320 : 2 * height);
+    for (const row of list.children) {
+        row.getBoundingClientRect = () => {
+            const index = [...list.children].indexOf(row);
+            return new win.DOMRect(index % columns * width, Math.floor(index / columns) * height, width, height);
+        };
+    }
+    const send = (type, clientX, clientY, target = list) => {
+        const event = new win.MouseEvent(type, {
+            bubbles: true, cancelable: true, clientX, clientY,
+            buttons: type === 'pointerdown' || type === 'pointermove' ? 1 : 0,
+        });
+        target.dispatchEvent(Object.assign(event, { pointerId: 7, pointerType: 'mouse', isPrimary: true }));
+    };
+    return {
+        start(row) {
+            const rect = row.getBoundingClientRect();
+            const target = columns === 1 ? row.querySelector('.ta-command-setting-grip') : row;
+            send('pointerdown', rect.left + (columns === 1 ? 12 : width / 2), rect.top + height / 2, target);
+        },
+        move: (x, y) => send('pointermove', x, y),
+        drop: (x, y) => send('pointerup', x, y),
+        cancel: () => send('pointercancel', 0, 0),
+        floating: () => list.ownerDocument.querySelector('.ta-order-floating'),
+    };
+}
+function settingsKey(target, key) {
+    const win = target.ownerDocument.defaultView;
+    target.dispatchEvent(new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+}
 function editor(doc = '') {
     const mode = new Compartment(), instances = new Set();
-    const settings = { nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false, customCommands: [], ...normalizeCommandOrder({}) };
+    const settings = defaultSettings();
     const plugin = createEditorExtension({}, () => settings, instances);
     const view = new EditorView({ parent: document.body, state: EditorState.create({ doc, extensions: [EditorState.allowMultipleSelections.of(true), history(), editorInfoField, mode.of(editorLivePreviewField), Prec.high(keymap.of(defaultKeymap)), plugin] }) });
     view.coordsAtPos = () => new dom.window.DOMRect(20, 20, 1, 16);
@@ -141,7 +185,7 @@ test('rapid preference edits refresh immediately and save in order after a faile
     const writes = [];
     const refreshed = [];
     let failFirst;
-    plugin.settings = { showPlaceholder: true };
+    plugin.settings = defaultSettings();
     plugin.refreshSettings = () => refreshed.push(plugin.settings.showPlaceholder);
     plugin.saveData = snapshot => {
         writes.push(snapshot.showPlaceholder);
@@ -161,7 +205,7 @@ test('rapid preference edits refresh immediately and save in order after a faile
 });
 
 test('preferences apply immediately and the command manager preserves global order across searches and navigation', async (ctx) => {
-    const settings = { nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false, customCommands: [], ...normalizeCommandOrder({}) };
+    const settings = defaultSettings();
     const order = [...settings.commandOrder];
     let saves = 0;
     const tab = new ExampleSettingTab({}, { settings, async saveSettings() { saves++; } });
@@ -185,16 +229,19 @@ test('preferences apply immediately and the command manager preserves global ord
 
     page.querySelector('.ta-settings-manage').click();
     const list = page.querySelector('[role=list]');
-    const sorter = Sortable.get(list);
+    const drag = listDrag(list);
     const search = page.querySelector('input[type=search]');
     const filter = text => { search.value = text; search.dispatchEvent(new dom.window.Event('input')); };
-    const escape = () => search.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const escape = () => settingsKey(search, 'Escape');
     const queryRow = (cmd) => list.querySelector('[data-cmd="' + cmd + '"]');
     filter('checkbox');
-    assert.equal(sorter.option('disabled'), true);
     const todo = queryRow('insert-todo');
     assert.equal(todo.hidden, false);
     assert.equal(queryRow('insert-heading1').hidden, true);
+    drag.start(todo);
+    drag.move(12, 10);
+    assert.equal(drag.floating(), null);
+    drag.drop(12, 10);
     const checkbox = todo.querySelector('input');
     const previous = checkbox.checked;
     checkbox.click();
@@ -204,7 +251,6 @@ test('preferences apply immediately and the command manager preserves global ord
     assert.equal(page.querySelector('[role=status]').hidden, false);
     escape();
     assert.equal(search.value, '');
-    assert.equal(sorter.option('disabled'), false);
     assert.equal(page.querySelector('[role=status]').hidden, true);
 
     const first = list.firstElementChild;
@@ -216,15 +262,20 @@ test('preferences apply immediately and the command manager preserves global ord
     assert.equal(list.firstElementChild, second);
     assert.deepEqual(settings.commandOrder.slice(0, 2), [second.dataset.cmd, first.dataset.cmd]);
     assert.equal(document.activeElement, second.querySelectorAll('button')[1]);
-    list.insertBefore(first, second);
-    await sorter.option('onEnd')();
+    drag.start(first);
+    drag.move(12, 10);
+    assert(drag.floating());
+    assert.equal(list.firstElementChild, first);
+    assert.equal(settings.commandOrder[0], second.dataset.cmd);
+    drag.drop(12, 10);
+    assert.equal(drag.floating(), null);
     assert.deepEqual(settings.commandOrder, order);
 
     for (const checked of list.querySelectorAll('input:checked')) checked.click();
     assert.equal(settings.cmdsSorting.length, 5);
     assert.equal(list.querySelectorAll('input:checked:disabled').length, 5);
     escape();
-    assert.equal(Sortable.get(list), null);
+    assert(!list.isConnected);
     assert.equal(document.activeElement, page.querySelector('.ta-settings-manage'));
     assert.match(page.querySelector('.ta-settings-count').textContent, /5 \/ /);
     const savedBeforeNavigation = saves;
@@ -235,18 +286,108 @@ test('preferences apply immediately and the command manager preserves global ord
     assert.equal(saves, savedBeforeNavigation);
 });
 
-test('searchable settings keep the same values and command manager on newer Obsidian', t => {
+test('toolbar grid reorders across columns and rows while held, saves on drop and resets independently of the slash menu', async ctx => {
+    const Plugin = load('main').default;
+    const plugin = new Plugin();
+    const legacy = normalizeCommandOrder({ commandOrder: ['insert-todo', 'insert-heading1'] });
+    let persisted = legacy, writes = 0;
+    plugin.loadData = async () => persisted;
+    plugin.saveData = async snapshot => { writes++; persisted = JSON.parse(JSON.stringify(snapshot)); };
+    await plugin.loadSettings();
+    assert.deepEqual(plugin.settings.selectionToolbarOrder, ['highlight', 'bold', 'italic', 'underline', 'link', 'strike', 'code', 'math']);
+
+    const tab = new ExampleSettingTab({}, plugin);
+    const page = document.body.appendChild(tab.containerEl);
+    ctx.after(() => { tab.hide(); page.remove(); });
+    tab.display();
+    const manage = () => page.querySelectorAll('.ta-settings-manage')[1];
+    assert.match(manage().textContent, /选区工具栏顺序/);
+    manage().click();
+    const grid = page.querySelector('.ta-toolbar-grid[role=group]');
+    assert.equal(grid.childElementCount, 8);
+    for (const button of grid.children) {
+        assert(button.matches('button.ta-toolbar-item[data-action]'));
+        assert(button.querySelector('.ta-command-setting-grip'));
+        assert(button.querySelector('.ta-command-setting-icon'));
+        assert(button.querySelector('.ta-command-name').textContent);
+    }
+    assert.equal(page.querySelector('.ta-toolbar-preview, .ta-command-moves'), null);
+    const underline = grid.querySelector('[data-action="underline"]');
+    underline.focus();
+    settingsKey(underline, 'ArrowLeft');
+    assert.equal(grid.children[2], underline);
+    assert.deepEqual(plugin.settings.selectionToolbarOrder.slice(2, 4), ['underline', 'italic']);
+    const drag = listDrag(grid, 4);
+    const last = grid.lastElementChild;
+
+    drag.start(last);
+    assert(drag.floating(), 'pressing the button lifts it immediately');
+    drag.drop(280, 96);
+    assert.equal(drag.floating(), null);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writes, 1, 'a stationary press does not save');
+
+    drag.start(last);
+    const floating = drag.floating();
+    assert.match(floating.textContent, /行内公式/);
+    assert.equal(grid.querySelector('.ta-order-placeholder'), last);
+    drag.move(120, 96);
+    assert.equal(grid.children[5], last);
+    const position = floating.style.transform;
+    assert(position);
+    drag.move(40, 32); // Center of the top-left cell.
+    assert.notEqual(floating.style.transform, position);
+    assert.equal(grid.firstElementChild, last);
+    assert(last.classList.contains('ta-order-placeholder'));
+    assert.deepEqual(plugin.settings.selectionToolbarOrder, persisted.selectionToolbarOrder);
+    assert.equal(plugin.settings.selectionToolbarOrder.at(-1), 'math');
+    settingsKey(grid, 'Escape');
+    assert(grid.isConnected);
+    assert.equal(grid.lastElementChild, last);
+    assert.equal(drag.floating(), null);
+    assert.equal(grid.querySelector('.ta-order-placeholder'), null);
+    assert.equal(writes, 1, 'only the arrow move was saved');
+
+    drag.start(last);
+    drag.move(40, 32);
+    drag.drop(40, 32);
+    assert.equal(grid.firstElementChild, last);
+    assert.equal(drag.floating(), null);
+    assert.equal(grid.querySelector('.ta-order-placeholder'), null);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writes, 2);
+    settingsKey(grid, 'Escape');
+    assert(!grid.isConnected);
+    assert.equal(document.activeElement, manage());
+
+    await plugin.loadSettings();
+    const expected = ['math', 'highlight', 'bold', 'underline', 'italic', 'link', 'strike', 'code'];
+    assert.deepEqual(plugin.settings.selectionToolbarOrder, expected);
+    manage().click();
+    const reopened = page.querySelector('.ta-toolbar-grid');
+    const order = () => [...reopened.children].map(button => button.dataset.action);
+    assert.deepEqual(order(), expected);
+    const fast = listDrag(reopened, 4);
+    fast.start(reopened.firstElementChild);
+    fast.move(200, 96);
+    fast.drop(280, 96); // The last horizontal step arrives with pointerup.
+    assert.equal(plugin.settings.selectionToolbarOrder.at(-1), 'math');
+    page.querySelector('.ta-toolbar-reset').click();
+    assert.deepEqual(order(), DEFAULT_TOOLBAR_ORDER);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(persisted.selectionToolbarOrder, DEFAULT_TOOLBAR_ORDER);
+    assert.deepEqual(persisted.commandOrder, legacy.commandOrder);
+});
+
+test('searchable settings expose both order editors on newer Obsidian', t => {
     obsidian.SettingPage = SettingPage;
     t.after(() => { delete obsidian.SettingPage; });
-    const settings = {
-        nonEmptyLineDisabled: false, showPlaceholder: true, disableSelectionMenu: false,
-        customCommands: [], ...normalizeCommandOrder({}),
-    };
+    const settings = defaultSettings();
     const saves = [];
     const tab = new ExampleSettingTab({}, { settings, async saveSettings() { saves.push({ ...settings }); } });
     document.body.appendChild(tab.containerEl);
     t.after(() => tab.containerEl.remove());
-    const [preferences, commands, community] = tab.getSettingDefinitions();
+    const [preferences, commands, toolbar, community] = tab.getSettingDefinitions();
     assert.equal(preferences.items.length, 3);
     assert(preferences.items.every(item => item.name && item.desc));
     assert.equal(tab.containerEl.childElementCount, 0);
@@ -269,7 +410,7 @@ test('searchable settings keep the same values and command manager on newer Obsi
     assert(container.querySelector('.ta-add-custom-command'));
     assert.equal(container.querySelector('.ta-settings-back'), null);
     const search = container.querySelector('.ta-settings-search');
-    const escape = () => search.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
+    const escape = () => settingsKey(search, 'Escape');
     search.value = 'no matching command';
     escape();
     assert.equal(search.value, '');
@@ -277,8 +418,43 @@ test('searchable settings keep the same values and command manager on newer Obsi
     escape();
     assert.equal(nativeBack, 1);
     assert.equal(community.items[0].searchable, false);
+    const commandDrag = listDrag(list);
+    commandDrag.start(list.firstElementChild);
+    commandDrag.move(12, 90);
+    assert(commandDrag.floating());
     nativePage.hide();
-    assert.equal(Sortable.get(list), null);
+    assert.equal(commandDrag.floating(), null);
+    assert.deepEqual([...list.children].map(row => row.dataset.cmd), settings.commandOrder);
+
+    assert.equal(toolbar.name, '选区工具栏顺序');
+    const toolbarPage = toolbar.page();
+    const frame = document.body.appendChild(document.createElement('iframe'));
+    const toolbarContainer = frame.contentDocument.body.appendChild(toolbarPage.containerEl);
+    t.after(() => { toolbarPage.hide(); frame.remove(); });
+    toolbarPage.display();
+    assert.equal(toolbarContainer.querySelector('.ta-settings-back'), null);
+    const actions = toolbarContainer.querySelector('.ta-toolbar-grid[role=group]');
+    const highlight = actions.firstElementChild;
+    highlight.focus();
+    settingsKey(highlight, 'ArrowRight');
+    assert.deepEqual(saves.at(-1).selectionToolbarOrder.slice(0, 2), ['bold', 'highlight']);
+    settingsKey(highlight, 'ArrowDown');
+    assert.equal(actions.children[5], highlight);
+    assert.equal(saves.at(-1).selectionToolbarOrder[5], 'highlight');
+    assert.equal(frame.contentDocument.activeElement, highlight);
+    settingsKey(highlight, 'ArrowUp');
+    assert.equal(actions.children[1], highlight);
+    assert.equal(saves.at(-1).selectionToolbarOrder[1], 'highlight');
+    const drag = listDrag(actions, 4);
+    drag.start(actions.firstElementChild);
+    drag.move(200, 96);
+    assert.equal(actions.children[6].dataset.action, 'bold');
+    assert(drag.floating(), 'the floating button belongs to the settings window');
+    assert.equal(document.querySelector('.ta-order-floating'), null);
+    drag.cancel();
+    assert.equal(drag.floating(), null);
+    assert.equal(actions.firstElementChild.dataset.action, 'bold');
+    assert.equal(saves.length, 6);
 });
 
 test('the empty line hint follows the cursor and applies preferences per editor', () => {
@@ -756,6 +932,29 @@ test('a stationary pointer does not highlight a second slash result during keybo
     assert.equal(color(first), highlight);
     assert.equal(second.getAttribute('aria-selected'), 'false');
     assert.equal(color(second), 'rgba(0, 0, 0, 0)');
+});
+
+test('loading a partial toolbar order refreshes visible buttons and keeps their actions', async () => {
+    const Plugin = load('main').default;
+    const plugin = new Plugin();
+    plugin.loadData = async () => ({ selectionToolbarOrder: ['link', 'obsolete', 'link', null, 'bold'] });
+    await plugin.loadSettings();
+    assert.deepEqual(plugin.settings.selectionToolbarOrder, ['link', 'bold', 'highlight', 'italic', 'underline', 'strike', 'code', 'math']);
+
+    const { view, controller, settings } = editor('选中文字');
+    select(view, 0, 2);
+    settings.selectionToolbarOrder = plugin.settings.selectionToolbarOrder;
+    controller.refresh();
+    assert(controller.selection.isVisible());
+    const menu = controller.selection.menu;
+    const rows = [...menu.querySelectorAll('.ta-format-row')];
+    assert.deepEqual(rows.map(row => [...row.children].map(button => button.getAttribute('aria-label'))), [
+        ['链接', '加粗', '高亮', '斜体'], ['下划线', '删除线', '行内代码', '行内公式'],
+    ]);
+    rows[0].firstElementChild.click();
+    submit('https://example.com');
+    assert.equal(text(view), '[选中](https://example.com)文字');
+    assert.equal(menu.querySelector('.ta-format-button').getAttribute('aria-pressed'), 'true');
 });
 
 test('selection buttons preserve editor range, style exact words, and whole-block conversion is separate', () => {

@@ -40,14 +40,14 @@ The plugin follows Obsidian’s interface language. It supports English, Simplif
 - **Non-empty Line Disabled:** By default, typing `/` directly at the end of ordinary text also opens the slash menu. Turn this on to trigger it only on blank lines.
 - **Typing Placeholder:** Show or hide the hint to type `/` on a blank line.
 - **Selection Options:** Turn the floating toolbar on or off. It starts enabled on desktop and disabled on mobile.
+- **Selection toolbar order:** Drag a six-dot handle to move a button within or between rows. The order saves when you drop it. You can also tab to a button and move it with the arrow keys. Choose **Reset order** to restore the default layout.
 - **Commands Menu:** Open the command list to change which commands appear when you type `/`. Search by name or alias to find a switch. Clear the search to reorder the full list using the drag handles or the up and down buttons. Keep at least five commands visible. Hidden commands remain searchable in the editor.
 
 ## Adding a translation
 
 Add a typed `LocaleCatalog` in `src/i18n/` using an existing locale such as `fr.ts` as a template. Translate the messages and command names, keep placeholders such as `{command}` intact, and add common search terms in `searchAliases` as needed. Register the catalog and any regional aliases in `src/i18n/locales.ts`, then run `yarn test` and `yarn build`.
 
-## What's new in 0.3.4
+## What's new in 0.3.5
 
-- Format a word or phrase on a single source line within a multiline Markdown paragraph, list item, or heading.
-- Find Typing Assistant preferences in Obsidian's global settings search on 1.13 and later.
-- Restore the blank-line hint, link dialog styling, and conversion submenu arrow on older versions. Toolbar buttons show a single hover tip.
+- In settings, drag the eight toolbar buttons into two rows of four or move them with the arrow keys. **Reset order** restores the default layout.
+- The toolbar and command menu now preview the drop position as you drag. Press Esc to cancel.
