@@ -469,6 +469,16 @@ export function slashTextEdit(text: string, trigger: Trigger, insert: string): E
     return { from: trigger.from, to: trigger.to, insert, anchor: cursor, head: cursor };
 }
 
+// Live Preview needs a blank line between a table and adjacent paragraphs or tables.
+export function tableSpacing(text: string, from: number, to: number) {
+    const start = lineRange(text, from).from, end = lineRange(text, to).to;
+    const prefix = text.slice(start, from).trim() ? '\n\n'
+        : start && lineRange(text, start - 1).text.trim() ? '\n' : '';
+    const suffix = text.slice(to, end).trim() ? '\n\n'
+        : end < text.length && lineRange(text, end + 1).text.trim() ? '\n' : '';
+    return { prefix, suffix };
+}
+
 export function slashEdit(text: string, trigger: Trigger, command: string, template: string, action: SlashAction = 'insert', cursorOffset = template.length): Edit | null {
     const line = activeSlashLine(text, trigger);
     if (!line) return null;
@@ -519,6 +529,10 @@ export function slashEdit(text: string, trigger: Trigger, command: string, templ
         const cursor = start + offset;
         return { from, to, insert: prefix + indentedTemplate + following, anchor: cursor, head: cursor };
     };
+    if (command === 'insert-table') {
+        const { prefix, suffix } = tableSpacing(text, itemTail ? to : from, to);
+        return plan(prefix, suffix);
+    }
     const compact = plan(before, '') ?? (after ? plan(before, after) : null);
     if (compact || (!hasContent && block.from >= line.from)) return compact;
     const separated = before + '\n';

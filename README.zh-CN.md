@@ -46,7 +46,7 @@ Typing Assistant 为 Obsidian 带来两种受 Notion 启发的编辑方式。在
 
 在 `src/i18n/` 下新建一个使用 `LocaleCatalog` 类型的语言文件，可以参考 `fr.ts`。翻译界面文案和命令名称，保留 `{command}` 等占位符，并按需在 `searchAliases` 中加入常用搜索词。在 `src/i18n/locales.ts` 注册语言和地区别名，然后运行 `yarn test` 和 `yarn build`。
 
-## 0.3.5 更新内容
+## 0.3.6 更新内容
 
-- 在设置中拖动或用方向键排列选区工具栏的 8 个按钮，每行 4 个，可一键恢复默认顺序。
-- 工具栏和命令菜单在拖动时实时显示落点，按 Esc 可取消本次拖动。
+- 修复表格内选中文字时工具栏被压缩的问题，窄列中也能完整显示 8 个格式按钮（[#34](https://github.com/Jambo2018/notion-assistant-plugin/issues/34)）。
+- 插入表格时自动补齐必要的空行，避免表格紧贴正文时显示为源码，或与相邻表格合并。

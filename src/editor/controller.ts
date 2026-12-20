@@ -57,7 +57,11 @@ export class EditorController {
     private live() { return !!editorLivePreviewField && this.view.state.field(editorLivePreviewField, false) === true; }
     private text() { return this.view.state.doc.toString(); }
     private bounds() {
-        const r = this.view.scrollDOM.getBoundingClientRect(), w = this.view.dom.ownerDocument.defaultView!;
+        // Live Preview cells have their own one-line editor. Anchor to its selection,
+        // but size floating panels against the surrounding note's scroll area.
+        const { dom, scrollDOM } = this.view;
+        const noteScroller = dom.closest('td, th')?.closest('.cm-scroller');
+        const r = (noteScroller ?? scrollDOM).getBoundingClientRect(), w = dom.ownerDocument.defaultView!;
         return new w.DOMRect(Math.max(0, r.left), Math.max(0, r.top), Math.max(0, Math.min(w.innerWidth, r.right) - Math.max(0, r.left)), Math.max(0, Math.min(w.innerHeight, r.bottom) - Math.max(0, r.top)));
     }
     private menuEntries(query: string) {

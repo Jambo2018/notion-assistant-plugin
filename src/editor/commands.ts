@@ -1,6 +1,6 @@
 import { CODE_LAN, CONTENT_MAP } from '../constants';
 import { t } from '../i18n';
-import { Edit, lineRange, slashEdit, SlashAction, Trigger } from './markdown';
+import { Edit, lineRange, slashEdit, SlashAction, tableSpacing, Trigger } from './markdown';
 
 export const templates: Record<string, string> = {
     'insert-text': '', 'insert-todo': '- [ ] ', 'insert-bulletList': '- ', 'insert-numberList': '1. ',
@@ -24,8 +24,10 @@ export function insertEdit(text: string, from: number, to: number, command: stri
     if (trigger) return slashEdit(text, trigger, command, template, action, offset);
     // Standalone commands insert; only explicit conversion commands change a block.
     const line = lineRange(text, from);
-    const prefix = text.slice(line.from, from).trim() ? '\n' : '';
-    const suffix = text.slice(to, line.to).trim() ? '\n' : '';
+    const { prefix, suffix } = command === 'insert-table' ? tableSpacing(text, from, to) : {
+        prefix: text.slice(line.from, from).trim() ? '\n' : '',
+        suffix: text.slice(to, line.to).trim() ? '\n' : '',
+    };
     const insert = prefix + template + suffix;
     const cursor = from + prefix.length + offset;
     return { from, to, insert, anchor: cursor, head: cursor };

@@ -47,7 +47,7 @@ The plugin follows Obsidian’s interface language. It supports English, Simplif
 
 Add a typed `LocaleCatalog` in `src/i18n/` using an existing locale such as `fr.ts` as a template. Translate the messages and command names, keep placeholders such as `{command}` intact, and add common search terms in `searchAliases` as needed. Register the catalog and any regional aliases in `src/i18n/locales.ts`, then run `yarn test` and `yarn build`.
 
-## What's new in 0.3.5
+## What's new in 0.3.6
 
-- In settings, drag the eight toolbar buttons into two rows of four or move them with the arrow keys. **Reset order** restores the default layout.
-- The toolbar and command menu now preview the drop position as you drag. Press Esc to cancel.
+- The selection toolbar now shows all eight formatting buttons in table cells, even in narrow columns ([#34](https://github.com/Jambo2018/notion-assistant-plugin/issues/34)).
+- Inserting a table now adds missing blank lines so it renders separately from surrounding text and other tables.

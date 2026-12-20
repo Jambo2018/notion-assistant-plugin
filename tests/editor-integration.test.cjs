@@ -996,6 +996,24 @@ test('side menu keeps the selection, marks the current block, and returns keyboa
     pressButton(trigger, 'Escape');
     assert(!toolbar.isVisible()); assert(view.hasFocus); assert.equal(text(view), '## 选中文字');
 });
+test('table selection toolbar uses the note viewport and the cell selection coordinates', async t => {
+    const { view, controller } = editor('sample');
+    const note = document.body.createDiv({ cls: 'cm-scroller' });
+    t.after(() => note.remove());
+    note.getBoundingClientRect = () => new window.DOMRect(100, 50, 680, 600);
+    note.createEl('table').createEl('tr').createEl('td').append(view.dom);
+    view.scrollDOM.getBoundingClientRect = () => new window.DOMRect(200, 300, 52, 21);
+    view.coordsAtPos = () => new window.DOMRect(245, 300, 1, 20);
+    view.focus();
+    select(view, 0, 6);
+    await new Promise(resolve => window.requestAnimationFrame(resolve));
+    const { menu } = controller.selection;
+    assert(!menu.hidden);
+    assert.equal(menu.style.maxWidth, '664px');
+    assert.equal(menu.style.maxHeight, '400px');
+    assert.equal(menu.style.left, '245px');
+});
+
 test('block type submenu stays open while the pointer crosses the gap and closes after leaving', async () => {
     const { view, controller } = editor('选中文字');
     view.scrollDOM.getBoundingClientRect = () => new dom.window.DOMRect(0, 0, 900, 700);

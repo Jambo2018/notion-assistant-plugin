@@ -51,7 +51,7 @@ test('slash inserts independent blocks on the next line and keeps necessary para
         ['insert-todo-callout', '\n> [!todo]\n> '],
         ['insert-code', '\n```\n\n```'],
         ['insert-math', '\n$$\n\n$$'],
-        ['insert-table', '\n| Column 1 | Column 2 |\n| --- | --- |\n|  |  |'],
+        ['insert-table', '\n\n| Column 1 | Column 2 |\n| --- | --- |\n|  |  |'],
         ['bookmark', '\n```link-bookmark\ntitle:样例\n```\n', bookmarkTemplate('title:样例')],
         ['insert-bulletList', '\n\n- '],
         ['insert-numberList', '\n\n1. '],
@@ -61,6 +61,19 @@ test('slash inserts independent blocks on the next line and keeps necessary para
     ]) {
         assert.equal(apply(source, insertEdit(source, trigger.from, trigger.to, id, trigger, custom)), '正文' + expected, id);
     }
+});
+test('table insertion separates adjacent text and tables without doubling existing blank lines', () => {
+    const table = '| Column 1 | Column 2 |\n| --- | --- |\n|  |  |';
+    const old = '| A | B |\n| --- | --- |\n| x | y |';
+    for (const gap of ['\n', '\n\n']) {
+        const source = '正文' + gap + '/tabl' + gap + old;
+        const pos = source.indexOf('/tabl') + 5;
+        const trigger = md.slashTrigger(source, pos, false);
+        const edit = insertEdit(source, trigger.from, pos, 'insert-table', trigger);
+        assert.equal(apply(source, edit), '正文\n\n' + table + '\n\n' + old);
+        assert.equal(edit.head, 4 + table.length);
+    }
+    assert.equal(apply('左右', insertEdit('左右', 1, 1, 'insert-table')), '左\n\n' + table + '\n\n右');
 });
 test('nested paragraphs keep their parent and a lazy continuation converts with its owning block', () => {
     const before = '1. 父\n\n   3.1. 子\n\n   ';
